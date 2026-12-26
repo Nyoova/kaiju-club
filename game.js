@@ -55178,7 +55178,7 @@ const Sim = (() => {
     leech:[6,.28,.12],emp:[9,0,0,'traffic'],quake:[8,.95,.25,'pulse'],seed:[7,.42,.22]
   };
   for(const [id,[seconds]] of Object.entries(cityFire))genes[id].frequency=seconds;
-  const names={power:'售货机',metal:'金属货箱',meat:'野猪',drone:'无人机',car:'巡逻车',tank:'坦克',heli:'直升机',bike:'机动摩托',artillery:'远程炮车',jet:'战机',boss:'首领'};
+  const names={power:'售货机',metal:'金属货箱',meat:'行人',drone:'无人机',car:'巡逻车',tank:'坦克',heli:'直升机',bike:'机动摩托',artillery:'远程炮车',jet:'战机',boss:'首领'};
   const has=(s,id)=>s.genes.includes(id);
   const partsCount=(d,id)=> (d?.parts||[]).filter(p=>!p.hidden&&p.kind===id).reduce((n,p)=>n+(p.side===2||(!p.side&&['leg','arm','claw','wing','bolt'].includes(id))?2:1),0);
   function traits(d) {
@@ -55261,7 +55261,11 @@ const Sim = (() => {
       if(kind!=='meat') {
         if(vertical){f.x+=side*3.9;f.angle=side>0?Math.PI:0;}
         else{f.z+=side*3.9;f.angle=-side*Math.PI/2;}
-      }else f.home=point(x,z);
+      }else{
+        f.home=point(x,z);
+        f.angle=vertical?-Math.PI/2:0;
+        f.facing=f.angle;f.stride=0;
+      }
       s.foods.push(f);
     };
     // Put the first scent on the far side of a building. The kaiju's own
@@ -55344,7 +55348,7 @@ const Sim = (() => {
       uid:0,hidden:0,cool:{},delay:0,bite:0,think:0,attackCD:0,roam:null,direction:null,wave:0,patrol:15,warned:false,
       ram:null,recoil:0,impactLock:0,growthDelay:0,blackouts:[0,0,0],feedCount:[0,0,0],traffic:0,acc:0};
     openDistrict(s);
-    emit(s,'tip','放学了！冲过去找'+names[s.diets[0]]+'！');
+    emit(s,'tip',s.diets[0]==='meat'?'留意脚下有黄圈的行人。':'放学了！冲过去找'+names[s.diets[0]]+'！');
     decide(s);
     return s;
   }
@@ -55753,7 +55757,8 @@ const Sim = (() => {
     s.eaten++;s.energy=Math.min(100,s.energy+19);s.hp=Math.min(100,s.hp+1.5);
     f.active=false;f.cool=68+random(s)*34;
     s.bite=.58;s.think=0;
-    emit(s,'eat','吞下'+names[f.kind]+'！',f,s).food=names[f.kind];
+    const event=emit(s,'eat',f.kind==='meat'?'捕食了一名行人':'吞下'+names[f.kind]+'！',f,s);
+    event.food=names[f.kind];event.foodKind=f.kind;
     gain(s,10);
     if(f.kind==='power'&&++s.feedCount[i]%3===0) {
       s.blackouts[i]=20;
@@ -56435,10 +56440,12 @@ const Sim = (() => {
       if(!f.active) {
         f.cool=Math.max(0,f.cool-dt);
         if(f.cool<=0&&!(f.kind==='power'&&s.blackouts[district(s,f)]>0)){
-          if(f.home){f.x=f.home.x;f.z=f.home.z;f.dest=null;}
+          if(f.home){f.x=f.home.x;f.z=f.home.z;f.dest=null;f.stride=0;f.running=false;}
           f.active=true;
         }
-      } else if(f.kind==='meat'&&len(s,f)<13) {
+      } else if(f.kind==='meat') {
+        f.running=len(s,f)<13;
+        if(!f.running)continue;
         if(!f.dest||len(f,f.dest)<.01){
           const choices=exits(f);
           if(choices.length===1) {
@@ -56449,7 +56456,13 @@ const Sim = (() => {
           }
           f.dest=choices.sort((a,b)=>len(b,s)-len(a,s))[0];
         }
-        glide(f,f.dest,2.2*dt);
+        // Keep the original route and speed. Turn the body smoothly across
+        // the ±π seam and advance the walk cycle only on actual movement.
+        const x=f.x,z=f.z,prev=f.facing??f.angle??0;
+        f.running=glide(f,f.dest,2.2*dt);
+        const delta=f.angle-prev;
+        f.facing=prev+clamp(Math.atan2(Math.sin(delta),Math.cos(delta)),-13*dt,13*dt);
+        f.stride=((f.stride||0)+Math.hypot(f.x-x,f.z-z)*5.5)%(2*Math.PI);
       }
     }
   }
@@ -67788,10 +67801,10 @@ const City=(()=>{
       m.count=0;m.raycast=()=>{};pools.push(m)
       model[name]=add(m)
     }
-    function put(id,x,y,z,angle=0,size=1,height=size){
+    function put(id,x,y,z,angle=0,size=1,height=size,swing=0){
       const m=model[id]
       if(!m||m.count===m.instanceMatrix.count)return
-      dummy.position.set(x,y,z);dummy.rotation.y=-angle;dummy.scale.set(size,height,size)
+      dummy.position.set(x,y,z);dummy.rotation.set(0,-angle,swing);dummy.scale.set(size,height,size)
       dummy.updateMatrix();m.setMatrixAt(m.count++,dummy.matrix)
     }
     reg('power',m=>{
@@ -67812,19 +67825,44 @@ const City=(()=>{
       for(let s of [-1,1])m.box(0,.23,s*.81,1.65,1.17,.12,0xbfd8dc)
       m.box(.02,1.62,0,.31,.16,.78,0x454d69)
     })
-    reg('meat',m=>{
-      m.gem(0,.81,0,1.26,.75,.63,0xce744e)
-      m.gem(.7,1,0,.74,.71,.69,0x944b38)
-      m.box(1.28,.61,0,.34,.4,.63,0xff9b81)
-      for(let s of [-1,1]){
-        m.box(.77,1.34,s*.38,.26,.4,.24,0x743435)
-        m.box(1.14,1.014,s*.31,.17,.185,.18,ink)
-        m.box(1.46,.74,s*.147,.025,.11,.105,ink)
-        m.gem(1.25,.69,s*.408,.16,.29,.137,cream)
-        for(let f of [-1,1])m.box(f*.57,.035,s*.28,.23,.53,.214,0x5e3f42)
-      }
-      m.box(-1.04,.95,0,.16,.34,.18,0x683542)
+    // Commuters use separate instances from sidewalk traffic. The gold ring
+    // is only shown to a kaiju that can pursue them.
+    const jacket=0x15b5a6,skin=0xffc59b,trousers=0x30385a
+    reg('meat',b=>{
+      b.box(.03,1.28,0,.42,.405,.43,skin)
+      b.box(-.01,1.58,0,.49,.16,.49,0x292338)
+      b.box(-.155,1.37,0,.19,.28,.48,0x292338)
+      b.box(.202,1.51,-.14,.10,.11,.17,0x292338)
+      for(const side of [-1,1])b.box(.245,1.422,side*.10,.016,.069,.043,ink)
+      b.box(0,.66,0,.36,.63,.46,jacket)
+      b.box(.185,.74,0,.026,.54,.13,white)
+      b.box(.206,1.024,0,.027,.24,.065,0xff9042)
+      b.box(-.205,.85,0,.065,.45,.103,0x653e34)
+      b.box(-.25,.695,0,.188,.34,.46,0xb95430)
+      b.box(-.26,.908,0,.197,.125,.48,0xffa333)
+      b.box(-.35,.852,0,.025,.091,.08,cream)
     })
+    model.meat.name='通勤行人'
+    reg('commuterLeg',b=>{
+      b.box(0,-.595,0,.17,.63,.18,trousers)
+      b.box(.037,-.659,0,.27,.092,.194,ink)
+      b.box(.037,-.695,0,.27,.036,.196,cream)
+    },320,subjects)
+    reg('commuterArm',b=>{
+      b.box(0,-.396,0,.167,.49,.14,jacket)
+      b.box(.02,-.49,0,.137,.133,.134,skin)
+    },320,subjects)
+    function commuter(f){
+      const a=f.facing??f.angle??0,step=f.running?sin(f.stride):0
+      const x=f.x,z=f.z,y=.027-.027*step*step
+      put('meat',x,y,z,a)
+      for(const side of [-1,1]){
+        const dx=-sin(a)*side,dz=cos(a)*side
+        put('commuterLeg',x+dx*.119,y+.695,z+dz*.119,a,1,1,side*step*.61)
+        put('commuterArm',x+dx*.30,y+1.18,z+dz*.30,a,1,1,.06-side*step*.73)
+      }
+      put('shadow',x,.035,z,0,.41)
+    }
     function auto(b,c,police=false){
       b.box(0,.18,0,3.46,.54,1.56,police?ink:c)
       b.box(0,.64,0,3.5,.33,1.6,police?white:c)
@@ -68018,14 +68056,16 @@ const City=(()=>{
       for(let f of s.foods){
         const d=Math.hypot(s.x-f.x,s.z-f.z)
         if(d>Math.max(60,s.scale*26)||(!f.active&&f.kind!=='power'))continue
-        const meat=f.kind==='meat'
-        if(f.active)smashedFood.delete(f)
-        const dent=smashedFood.has(f)?0:1
-        put(f.active?f.kind:'off',f.x,meat&&d<13?.03+Math.abs(sin(s.t*11))*.12:.019,f.z,f.angle||0,1,meat?1+.035*sin(f.id+s.t*5):.095+.905*dent)
-        put('shadow',f.x,.035,f.z,0,1.01)
+        if(f.kind==='meat')commuter(f)
+        else{
+          if(f.active)smashedFood.delete(f)
+          const dent=smashedFood.has(f)?0:1
+          put(f.active?f.kind:'off',f.x,.019,f.z,f.angle||0,1,.095+.905*dent)
+          put('shadow',f.x,.035,f.z,0,1.01)
+        }
         if(f.active&&s.diets.includes(f.kind)){
           put('edible',f.x,.046,f.z,0,1.28+.094*sin(s.t*4+f.id))
-          put('spark',f.x,(f.kind==='power'?3:2)+.15*sin(s.t*4+f.id),f.z,s.t*3+f.id,.147,.278)
+          put('spark',f.x,(f.kind==='power'?3:f.kind==='meat'?2.37:2)+.15*sin(s.t*4+f.id),f.z,s.t*3+f.id,.147,.278)
         }
       }
       for(let e of s.enemies){
@@ -69707,7 +69747,7 @@ const Research=(()=>{
 let bioEffects,renderer,scene,camera,creature,town,shadow,drag=null,dirty=false,walk=false,tab='shape',node=2,part=0,historyEd=[],redoEd=[],az=-.72,el=.145,zoom=1,mirrored=true,paint='body',panStart=0
 const T=THREE, V=(x,y,z)=>new T.Vector3(x,y,z),names=['头部','胸部','腰部','臀部','尾根','尾尖'],parts={arm:'手臂',leg:'兽腿',claw:'重爪',horn:'尖角',bolt:'闪电鳍',wing:'翅膀',eye:'复眼',head:'副头',shell:'硬甲',spike:'背刺',plug:'插头尾',club:'锤尾',tongue:'捕食舌'}
 icons.bone='<path d="M3.2 14.3a3.45 3.45 0 0 0 2.3 6.3 3.45 3.45 0 0 0 6.3-2.4l6.4-6.4a3.45 3.45 0 0 0 2.4-6.3A3.45 3.45 0 1 0 14.3 3l-.5 2.4-8.4 8.4Z"/>'
-const diets={power:'电力',metal:'金属',meat:'肉食'},foods={power:'售货机',metal:'货箱',meat:'野猪',drone:'无人机',car:'巡逻车',tank:'坦克',heli:'直升机',bike:'机动摩托',artillery:'远程炮车',jet:'战机',boss:'首领'}
+const diets={power:'电力',metal:'金属',meat:'肉食'},foods={power:'售货机',metal:'货箱',meat:'行人',drone:'无人机',car:'巡逻车',tank:'坦克',heli:'直升机',bike:'机动摩托',artillery:'远程炮车',jet:'战机',boss:'首领'}
 function resize(){
  if(!renderer)return
  const smallGPU=matchMedia('(pointer:coarse)').matches
@@ -72669,6 +72709,14 @@ const CityLines={
     ['从这次取食看，{食物}也能给它补充能量。','最新一次取食发生在{事发地}街头。'],
     ['最新一次进食后，它的生命读数为{生命}。','画面确认，刚才它取走的是{食物}。']
   ],
+  pedestrian:[
+    ['{怪兽}刚才追上了路上的一名行人。','事发地在{事发地}，请绕开这段路。'],
+    ['从慢放看，怪兽在捕食后停顿了片刻。','就在刚才，一名行人在{事发地}遇袭。'],
+    ['{怪兽}沿街追赶，随后在这里停了下来。','被它追上的那名行人已从画面中消失。'],
+    ['监控记录下了{怪兽}捕食行人的过程。','请{事发地}一带的居民暂时留在室内。'],
+    ['{怪兽}的能量在这次捕食后得到补充。','我们刚刚确认，遇袭的是一名行人。'],
+    ['把画面倒回几秒，可以看到怪兽在追人。','行人最后出现的位置在{事发地}。']
+  ],
   growth:[
     ['{怪兽}的身体又出现一项新的变化。','最新画面来自{地区}，当地警戒为{星}星。'],
     ['它在生长中又获得了一项新的能力。','这次变化发生在{地区}一带的街道上。'],
@@ -72988,6 +73036,10 @@ const HeroLines={
   ['{事发地}的监控拍到了怪兽取食的过程。','慢放可以看清，它刚刚吞下的是{食物}。'],
   ['现场证实，{怪兽}刚刚吞下了{食物}。','这是跟踪开始以来，记录到的第{进食}次进食。']
  ],
+ pedestrian:[
+  ['{事发地}刚刚有一名行人遭到怪兽袭击。','画面显示，{怪兽}在捕食后短暂停步。'],
+  ['一名行人在撤离途中被怪兽追上。','从现场画面判断，这是一次捕食行为。']
+ ],
  growth:[['防卫队面对的这只怪兽，仍在发育。','跟踪记录显示，它已经进入第{等级}级生长期。']],
  gear:[
   ['现场首次确认，{怪兽}携带了{武装}。','这项变化出现在刚才的生长过程中。'],
@@ -73155,7 +73207,7 @@ const News=(()=>{
    if(k==='hit'&&ev.damage>0)offer(ev.boss?'bossHit':'hurt',ev.boss?8:4,6,{损失:Math.max(1,Math.round(ev.damage))})
    if(k==='shield')offer('shield',6,10)
    if(e||s.result)continue
-   if(k==='eat')offer('eating',3,11,{...site,食物:ev.food})
+   if(k==='eat')offer(ev.foodKind==='meat'?'pedestrian':'eating',3,11,{...site,食物:ev.food})
    if(k==='spawn')offer('wave',4,11,{...site,来援:ev.unit})
    if(k==='civilian'&&ev.dna>0)offer(ev.kind,3,13,{...site,点数:ev.dna})
    if(k==='kill')offer('patrolKill',4,8,{...site,单位:ev.unit})
