@@ -56379,16 +56379,48 @@ const Sim = (() => {
       if(v.active&&d2<hit*hit)hitCivilian(s,v,'ram');
       if(!v.pace)continue;
       let pos=v.axis?v.z:v.x,dir=v.side,speed=v.pace;
-      if(d2<alarm*alarm){
-        dir=Math.sign(v.axis?dz:dx)||1;
-        speed=human?3.91:12;
-      }else if(!human&&light===v.axis){
-        const ahead=(pos*dir+244)%24;
-        if(ahead>=21.8&&ahead<23.5)speed=0;
+      const along=v.axis?dz:dx,cross=v.axis?dx:dz;
+      // Keep the decision through the boundary. React again only when the
+      // kaiju has actually passed, or after leaving the larger exit radius.
+      const wasAlarmed=v.alarmed;
+      v.alarmed=d2<(wasAlarmed?(alarm+5)*(alarm+5):alarm*alarm);
+      const axisAngle=v.axis?Math.PI/2:0;
+      if(human){
+        if(v.alarmed){
+          if(!wasAlarmed||along*dir<-3.5&&s.t>=(v.nextTurn||0)){
+            if(along*dir<-.25){
+              v.side=dir=-dir;
+              v.nextTurn=s.t+1.5;
+            }
+          }
+          speed=3.91;
+        }
+        if(s.blackouts[1]>0&&Math.abs(v.x)<east+2)speed=3.75;
+        // Walk on in the escape direction. Pivot in place for the first
+        // half of a real turn instead of moonwalking or snapping by 180°.
+        const target=axisAngle+(dir<0?Math.PI:0),diff=target-v.angle;
+        v.angle+=Math.max(-13*dt,Math.min(13*dt,diff));
+        if(Math.abs(target-v.angle)>Math.PI/2)speed=0;
+      }else{
+        // A lane has a fixed heading. Brake for an obstruction ahead, then
+        // drive straight on when it clears. Cars behind the kaiju move away.
+        v.angle=axisAngle+(dir<0?Math.PI:0);
+        const ahead=-along*dir;
+        if(v.alarmed&&ahead<=0)speed=12;
+        if(v.alarmed&&ahead>0&&Math.abs(cross)<hit+1.6){
+          speed=Math.min(speed,Math.max(0,(ahead-hit-2.1)*1.8));
+          if(speed<.08)speed=0;
+        }
+        if(light===v.axis){
+          const mark=(pos*dir+244)%24;
+          if(mark>=21.8&&mark<23.5)speed=0;
+        }
+        // Trucks already past the cordon may leave. Inbound trucks wait
+        // at the boundary rather than turning every time they cross it.
+        if(v.type==='truck'&&!v.axis&&s.traffic>0&&dir>0&&pos<=east){
+          speed=Math.min(speed,(east-pos)/dt);
+        }
       }
-      if(v.type==='truck'&&s.traffic>0&&v.x>east)dir=-1;
-      if(human&&s.blackouts[1]>0&&Math.abs(v.x)<east+2)speed=3.75;
-      v.angle=(v.axis?Math.PI/2:0)+(dir<0?Math.PI:0);
       pos+=dir*speed*dt;
       if(pos>=edge)pos-=edge*2;
       else if(pos< -edge)pos+=edge*2;
@@ -68998,7 +69030,7 @@ const esc=s=>String(s??'').replace(/[<>&"']/g,c=>({'<':'&lt;','>':'&gt;','&':'&a
 const num2=n=>String(n).padStart(2,'0')
 function load(key,fallback){try{return JSON.parse(localStorage.getItem('kaiju1.'+key))??fallback}catch{return fallback}}
 function save(key,data){try{localStorage.setItem('kaiju1.'+key,JSON.stringify(data));return true}catch{return false}}
-for(const n of ['club','table','skills']){
+for(const n of ['club','table','skills','portrait']){
  const url=art[n]
  app.style.setProperty('--'+n,'url("'+url+'")')
 }
@@ -69111,9 +69143,10 @@ function sound(type='tap',detail){
 document.addEventListener('visibilitychange',()=>sound('sync'))
 let toastClock
 function toast(text){clearTimeout(toastClock);$('#toast').textContent=text;$('#toast').classList.add('show');toastClock=setTimeout(()=>$('#toast').classList.remove('show'),2400)}
-function cut(){if(!prefs.shake)return;$('#flash').animate([{transform:'translateX(-120%) skewX(-17deg)'},{transform:'translateX(120%) skewX(-17deg)'}],{duration:315,easing:'cubic-bezier(.22,.7,.3,1)'})}
-function switchMode(next){mode=next;if(music)playMusic();app.className=mode;closeLayer();ui.innerHTML='';$('#toast').classList.remove('show');cut()}
+function cut(){if(!prefs.shake||matchMedia('(prefers-reduced-motion:reduce)').matches)return;$('#flash').animate([{transform:'translateX(calc(-100% - 18vh)) skewX(-17deg)'},{transform:'translateX(calc(100% + 18vh)) skewX(-17deg)'}],{duration:315,easing:'cubic-bezier(.22,.7,.3,1)'})}
+function switchMode(next){resetStageTouches();mode=next;if(music)playMusic();app.className=mode;closeLayer();ui.innerHTML='';$('#toast').classList.remove('show');cut()}
 function showLayer(name,content,cls=''){
+ resetStageTouches()
  $('#toast').classList.remove('show')
  overlay=name;layer.className='on '+cls;layer.innerHTML=content;ui.inert=true
 }
@@ -69356,7 +69389,7 @@ function geneStats(g){
 }
 function guide(){
  const ids=Object.keys(Sim.genes),skills=ids.filter(id=>Sim.genes[id].type!=='mutation'),weapons=ids.filter(id=>Sim.genes[id].type==='mutation')
- const intro='<div class="how"><b>社团活动指南</b><p>捏好三阶形态，给二阶和三阶各挑一种天赋。投放后，怪兽从上往下执行第一条可用的本能。按 B 暂停改规则，空格暂停观察。</p>'+
+ const intro='<div class="how"><b>社团活动指南</b><p>捏好三阶形态，给二阶和三阶各挑一种天赋。投放后，怪兽从上往下执行第一条可用的本能。'+(matchMedia('(pointer:coarse)').matches?'点「改本能」暂停并调整规则。单指拖动旋转镜头，双指捏合缩放。':'按 B 暂停改规则，空格暂停观察。')+'</p>'+
   '<div class="guidePath">'+['蒙面骑士','超级机器人','光之巨人'].map((name,i)=>'<div><b>LV.'+num2(bossLevels[i])+'</b><strong>'+name+'</strong><small>击破 → '+['二阶觉醒','三阶觉醒','城市级巨兽'][i]+'</small></div>').join('')+'</div>'+
   '<p>进食、击退追兵、破坏建筑、驱散行人和击毁车辆都能获得 DNA。每次升级从三个 DNA 因子中选一个。技能立即生效，武装需要安装。各关随机出现一名首领，击败后才能进化。</p>'+
   '<p>标有「扫街」的武装会自动攻击建筑、行人和车辆，命中可获得 DNA。扫街间隔和战斗冷却分开计算，遇到追兵优先迎战。点形态栏查看各类目标贡献的 DNA。</p>'+
@@ -69677,7 +69710,10 @@ icons.bone='<path d="M3.2 14.3a3.45 3.45 0 0 0 2.3 6.3 3.45 3.45 0 0 0 6.3-2.4l6
 const diets={power:'电力',metal:'金属',meat:'肉食'},foods={power:'售货机',metal:'货箱',meat:'野猪',drone:'无人机',car:'巡逻车',tank:'坦克',heli:'直升机',bike:'机动摩托',artillery:'远程炮车',jet:'战机',boss:'首领'}
 function resize(){
  if(!renderer)return
- renderer.setPixelRatio(Math.min(devicePixelRatio,prefs.detail?1.65:1,Math.sqrt((prefs.detail?2450000:1180000)/innerWidth/innerHeight)))
+ const smallGPU=matchMedia('(pointer:coarse)').matches
+ const budget=smallGPU?(prefs.detail?1260000:536000):(prefs.detail?2450000:1180000)
+ const ratio=Math.min(devicePixelRatio,prefs.detail?(smallGPU?1.5:1.65):1,Math.sqrt(budget/(innerWidth*innerHeight)))
+ if(renderer.getPixelRatio()!==ratio)renderer.setPixelRatio(ratio)
  renderer.setSize(innerWidth,innerHeight,false)
  if(camera){camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix()}
 }
@@ -69737,13 +69773,30 @@ function orbit(cx,cy,cz,dist,ang,tilt){
 // Find the minimum perspective distance that fits both the nearer shoulder
 // and the tallest point on the far wing inside the workbench. Freeze the
 // framing while dragging a handle so the cursor stays on its joint.
-let fit=null,compareScale=true
-function workbenchFit(scale){
+let fit=null,compareScale=true,compactScale=false
+const smallBench=matchMedia('(max-aspect-ratio:10999/10000),(max-height:600px),(max-width:1024px)')
+const scaleEnabled=()=>smallBench.matches?compactScale:compareScale
+// Keep the renderer, raycasts and joint overlay on one full-window coordinate
+// system. Only the camera's optical centre and the fitting rectangle move.
+let benchBox
+function benchFrame(full=false){
+ if(!smallBench.matches)return null
+ const w=innerWidth,h=innerHeight
+ if(full)return {x:.5,y:.5,w:.92*Math.min(1,1.55*h/w),h:.89*Math.min(1,w/1.48/h)}
+ if(benchBox?.width===w&&benchBox.height===h&&benchBox.element.isConnected)return benchBox
+ const element=$('#benchView')
+ if(!element)return null
+ const rect=element.getBoundingClientRect()
+ if(!rect.width||!rect.height)return null
+ return benchBox={element,width:w,height:h,x:(rect.x+rect.width/2)/w,y:(rect.y+rect.height/2)/h,
+   w:.90*rect.width/w,h:.90*rect.height/h}
+}
+function workbenchFit(scale,view){
  if(fit&&drag?.i>=0)return fit
- if(fit?.actor===creature&&fit.scale===scale&&fit.az===az&&fit.el===el&&fit.aspect===camera.aspect)return fit
+ if(fit?.actor===creature&&fit.scale===scale&&fit.az===az&&fit.el===el&&fit.aspect===camera.aspect&&fit.view===view)return fit
  const p=V(),right=V(Math.cos(az),0,-Math.sin(az)),eye=V(Math.sin(az)*Math.cos(el),Math.sin(el),Math.cos(az)*Math.cos(el))
  const up=V().crossVectors(eye,right)
- const tx=.582*camera.aspect*Math.tan(Math.PI/10),ty=scale*.685*Math.tan(Math.PI/10)
+ const tx=(view?.w??.582)*camera.aspect*Math.tan(Math.PI/10),ty=scale*(view?.h??.685)*Math.tan(Math.PI/10)
  let l=-Infinity,r=-Infinity,t=-Infinity,b=-Infinity
  creature.root.updateMatrixWorld(true)
  creature.root.traverse(m=>{
@@ -69757,16 +69810,19 @@ function workbenchFit(scale){
   }
  })
  const center=right.multiplyScalar((r-l)*.5).addScaledVector(up,(t-b)*.5)
- return fit={actor:creature,scale,az,el,aspect:camera.aspect,center,dist:Math.max((r+l)/(2*tx),(t+b)/(2*ty),3.4)+.22}
+ return fit={actor:creature,view,scale,az,el,aspect:camera.aspect,center,dist:Math.max((r+l)/(2*tx),(t+b)/(2*ty),3.4)+.22}
 }
 function renderStudio(t,fullBody=false){
- if(['gallery','donor','chain'].includes(overlay))return
+ if(['gallery','donor','chain','naming'].includes(overlay)&&!fullBody)return
  if(dirty)model()
  if(tab==='face'&&!walk&&!overlay&&!fullBody){Face.render(t);return}
  const portrait=innerWidth/innerHeight<1.1
  const preview=overlay==='brain'&&!portrait
- const scale=compareScale&&!fullBody&&!preview&&!portrait&&(walk||tab==='shape'||tab==='paint'||tab==='motion')?Growth.ratio(d):1
- camera.setViewOffset(innerWidth,innerHeight,innerWidth*(preview?-.27:portrait?0:.035),innerHeight*(portrait?.115:-.306*Math.max(0,1-scale*zoom)),innerWidth,innerHeight)
+ const view=fullBody||!overlay?benchFrame(fullBody):null
+ const scale=scaleEnabled()&&!fullBody&&!preview&&(walk||tab==='shape'||tab==='paint'||tab==='motion')?Growth.ratio(d):1
+ const dx=view ? .5-view.x : preview?-.27:portrait?0:.035
+ const dy=view ? .5-view.y-.46*view.h*Math.max(0,1-scale*zoom) : portrait?.115:-.306*Math.max(0,1-scale*zoom)
+ camera.setViewOffset(innerWidth,innerHeight,innerWidth*dx,innerHeight*dy,innerWidth,innerHeight)
  const lift=drag?.floor??creature.floorOffset()
  if(tab==='motion'&&!walk){
    const special=motion==='signature',beat=t%(special?2.4:1.75),smash=motion==='smash'||special
@@ -69775,9 +69831,9 @@ function renderStudio(t,fullBody=false){
    creature.pose(t,motion==='walk'||motion==='flee'?1:0,special?'signature':smash?'idle':motion,undefined,{load,slam})
  }else if((tab==='limb'||tab==='parts'||tab==='shape')&&!walk)creature.pose(0,0,'rig',drag?.floor)
  else creature.pose(t,walk?1:0,walk?'walk':'idle')
- if(portrait)orbit(.03,1.6+lift*.51,0,Math.max(16.4,11/camera.aspect)*(1+lift/4.5)/zoom,az,el)
+ if(portrait&&!view)orbit(.03,1.6+lift*.51,0,Math.max(16.4,11/camera.aspect)*(1+lift/4.5)/zoom,az,el)
  else{
-  const {center,dist}=workbenchFit(scale)
+  const {center,dist}=workbenchFit(scale,view)
   orbit(center.x,center.y,center.z,dist*(preview?1.49:fullBody?1:1/zoom)*(creature.canFly&&(tab==='motion'||walk)?1.14:1),az,el)
  }
  shadow.scale.set(2.95,1.23,1);shadow.material.opacity=.29/(1+Math.max(0,creature.lift)*.68)
@@ -69819,13 +69875,15 @@ function stats(){
  if($('#undo')){$('#undo button').disabled=!historyEd.length;$('#undo button:last-child').disabled=!redoEd.length}
 }
 function studioUI(){
- ui.innerHTML='<div class="studioTitle">'+btn('home',ic('back'),'black','回社团')+'<h2>捏怪兽！<i>BODY SHOP</i></h2></div>'+
+ const scrollTop=$('#props')?.dataset.tab===tab?$('#props').scrollTop:0
+ ui.innerHTML='<div id="benchView" aria-hidden="true"></div><div class="studioTitle">'+btn('home',ic('back'),'black','回社团')+'<h2>捏怪兽！<i>BODY SHOP</i></h2></div>'+
  '<div class="nametag"><i>NAME</i><input id="name" maxlength="10" aria-label="怪兽名称" value="'+esc(d.name)+'">'+btn('templates','模板库 · '+Species.all.length,'black')+'</div>'+
  '<div class="tools">'+[['motion','next','动作'],['shape','paw','塑形'],['limb','bone','四肢'],['parts','eye','器官'],['paint','brush','上色'],['face','smile','捏脸']].map(([k,i,l])=>btn('tab:'+k,ic(i)+l,tab===k?'yellow':'white')).join('')+'</div>'+
- Chain.row()+'<div id="nodes"></div><div id="props" class="paper touch scroll"></div><div id="stats"></div>'+
+ Chain.row()+'<div id="nodes"></div><div id="props" class="paper touch scroll" data-tab="'+tab+'"></div><div id="stats"></div>'+
  '<div class="foot"><div id="undo">'+btn('undo',ic('undo'),'white','撤销')+btn('redo',ic('undo'),'white redo','重做')+'</div><div class="footmid">'+btn('donor','部件库','purple')+btn('tryWalk',walk?'停下':Flight06.kind(d)==='ground'?'试走':'试飞',walk?'yellow':'white')+btn('resetCam','复位','white','重置镜头')+btn('keep',ic('cam')+'留档','black')+'</div>'+btn('program','编写本能 '+ic('next'),'yellow big')+'</div>'
  $('#name').onfocus=()=>checkpoint();$('#name').onchange=e=>{d.name=e.target.value.trim()||'无名兽';e.target.value=d.name;remember();stats()}
  panel();stats()
+ if(scrollTop&&smallBench.matches)$('#props').scrollTop=scrollTop
 }
 function motionInfo(f,count){
  return count+' 根骨骼 · '+['一阶','二阶','三阶'][Chain.step(f)]+' · '+({wing:'飞行',float:'悬浮',ground:'地面'})[Flight06.kind(f)]
@@ -70010,8 +70068,43 @@ app.addEventListener('drop',e=>{
  else if(hit.dist<Math.min(innerWidth,innerHeight)*.29)addPart(kind,hit.i)
  else toast('请把器官拖到怪兽身上')
 })
+// A drag belongs to one pointer. A second finger on the stage ends any
+// active pose edit and starts a camera pinch without touching the model.
+const stageTouches=new Map()
+let dragPointer=null,pinchSpan=0
+function scaleCamera(delta){
+ if(mode==='edit'&&tab==='face'&&!walk)Face.zoom(delta)
+ else{
+  const maxZoom=mode==='edit'&&scaleEnabled()?Math.min(5,1.48/Growth.ratio(d)):1.65
+  zoom=clamp(zoom*Math.exp(-delta*.001),.58,maxZoom)
+ }
+}
+function separation(){
+ const [p,q]=stageTouches.values()
+ return p&&q?Math.max(10,Math.hypot(p.x-q.x,p.y-q.y)):0
+}
+function releaseStage(){
+ if(drag&&drag.i>=0&&mode==='edit'&&drag.mode===mode){remember();stats()}
+ drag=null;dragPointer=null
+}
+function resetStageTouches(){
+ stageTouches.clear();pinchSpan=0;releaseStage()
+}
 app.addEventListener('pointerdown',e=>{
  if(overlay||!scene||e.button!==0)return
+ const stage=e.target===world||mode==='edit'&&e.target.closest('[data-node],[data-feature],[data-bone],[data-socket]')
+ if(!stage)return
+ if(e.pointerType==='touch'){
+  if(stageTouches.size>=2)return
+  stageTouches.set(e.pointerId,{x:e.clientX,y:e.clientY})
+  if(stageTouches.size===2){
+   releaseStage()
+   app.setPointerCapture(e.pointerId)
+   pinchSpan=separation()
+   return
+  }
+ }else if(stageTouches.size)return
+ dragPointer=e.pointerId
  if(mode==='edit'&&tab==='face'&&!walk&&(e.target===world||e.target.closest('[data-feature]'))){Face.start(e);return}
  if(e.target.closest('[data-bone]')){Limb.start(e);return}
  if(e.target.closest('[data-socket]')){Socket.start(e);return}
@@ -70027,7 +70120,18 @@ app.addEventListener('pointerdown',e=>{
  }
 })
 app.addEventListener('pointermove',e=>{
- if(!drag||drag.mode!==mode)return
+ if(overlay||!scene)return
+ const point=stageTouches.get(e.pointerId)
+ if(point){
+  point.x=e.clientX;point.y=e.clientY
+  if(stageTouches.size===2){
+   const span=separation()
+   if(pinchSpan>0)scaleCamera(-1000*Math.log(span/pinchSpan))
+   pinchSpan=span
+   return
+  }
+ }
+ if(!drag||drag.mode!==mode||dragPointer!==e.pointerId)return
  if(drag.face){Face.move(e);return}
  if(drag.socket){Socket.move(e);return}
  if(drag.rig){Limb.move(e);return}
@@ -70036,9 +70140,22 @@ app.addEventListener('pointermove',e=>{
   az=drag.az-dx*.008;el=clamp(drag.el+dy*.006,mode==='edit'?.03:.085,mode==='edit'?.64:1.47)
  }else if(tab==='shape')dragTurn(e)
 })
-function stopDrag(){if(drag&&drag.i>=0){remember();stats()}drag=null}
-app.addEventListener('lostpointercapture',stopDrag);app.addEventListener('pointerup',stopDrag);app.addEventListener('pointercancel',stopDrag)
-world.onwheel=e=>{if(!overlay){e.preventDefault();if(mode==='edit'&&tab==='face'&&!walk)Face.zoom(e.deltaY);else zoom=clamp(zoom*Math.exp(-e.deltaY*.001),.58,mode==='edit'&&compareScale?Math.min(5,1.48/Growth.ratio(d)):1.65)}}
+function stopDrag(e){
+ if(e.type==='lostpointercapture'&&e.target!==app)return
+ if(e.pointerId===dragPointer)releaseStage()
+ if(!stageTouches.delete(e.pointerId)||!pinchSpan)return
+ pinchSpan=0
+ // Rebase to the surviving finger. Never resume a bone edit after a pinch.
+ if(!overlay&&scene&&stageTouches.size===1&&e.type==='pointerup'&&!(mode==='edit'&&tab==='face'&&!walk)){
+  const [id,point]=stageTouches.entries().next().value
+  dragPointer=id
+  drag={x:point.x,y:point.y,i:-1,az,el,mode,turn:null}
+ }
+}
+for(const type of ['lostpointercapture','pointerup','pointercancel'])app.addEventListener(type,stopDrag)
+window.addEventListener('blur',resetStageTouches)
+window.addEventListener('resize',resetStageTouches)
+world.onwheel=e=>{if(!overlay){e.preventDefault();scaleCamera(e.deltaY)}}
 
 // Rig coordinates are local to one spine socket, +z is always outwards.
 const Limb=(()=>{
@@ -70419,8 +70536,9 @@ const Face=(()=>{
   d.face=Monster.face({face:data});d.mood=mood;live=false;walk=false;marks=true;change();studioUI()
  }
  function render(t){
-  const h=creature.focus||d.spine[0],k=h.r,dist=5.3*k/z
-  camera.setViewOffset(innerWidth,innerHeight,innerWidth*.046,innerHeight*.027,innerWidth,innerHeight)
+  const h=creature.focus||d.spine[0],k=h.r,frame=benchFrame()
+  const dist=5.3*k/z*(frame?.h ? .87/Math.min(frame.h,frame.w*camera.aspect) : 1)
+  camera.setViewOffset(innerWidth,innerHeight,innerWidth*(frame ? .5-frame.x : .046),innerHeight*(frame ? .5-frame.y : .027),innerWidth,innerHeight)
   orbit(h.x,h.y,h.z||0,dist,yaw,pitch)
   creature.pose(live?t:0,0,live?(t%2.7<.8?'attack':'idle'):'face')
   shadow.scale.set(2.95,1.23,1);renderer.render(scene,camera)
@@ -70743,11 +70861,73 @@ const Gallery=(()=>{
    panel.querySelector('.galStats').innerHTML=stat('攻击',Math.round(t.damage),31)+stat('速度',Number(t.speed.toFixed(1)),10)+stat('防御',Math.round(t.defense*100),40,'%')+stat('感知',Math.round(t.range),45,' m')
    panel.querySelector('.galName span').textContent=namesOf(t.diets)
    panel.querySelector('.galApply').innerHTML=btn('galleryApply','载入'+(item.forms.length>1?'整条进化链 · 编辑'+stages[stage]:'模板')+' '+ic('next'),'yellow')
-   panel.querySelector('.galBig').innerHTML=picture(selected,stage)
+    panel.querySelector('.galBig').innerHTML=picture(selected,stage)+
+     '<button class="galEnlarge" data-do="galleryZoom" aria-label="放大查看当前形态"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M13 13l5 5M5 8h6M8 5v6"/></svg></button>'
    panel.querySelector('.galCaption').textContent=stages[stage]+'　相对身高 '+Growth.label(form)
    item.forms.forEach((_,k)=>paint(printKey(selected,k)))
    schedule()
  }
+  function closeZoom(){
+    const loupe=$('#galLoupe')
+    if(!loupe)return
+    loupe.remove()
+    const book=layer.querySelector('.galBook')
+    book.inert=false
+    book.querySelector('.galEnlarge')?.focus({preventScroll:true})
+  }
+  function zoom(){
+    if(portrait||overlay!=='gallery'||$('#galLoupe'))return
+    const pane=document.createElement('div'),pointers=new Map()
+    pane.id='galLoupe'
+    pane.setAttribute('role','dialog');pane.setAttribute('aria-modal','true')
+    pane.setAttribute('aria-label','放大模板照')
+    pane.innerHTML='<header><h3>'+esc(entries[selected].name)+'　'+stages[stage]+'</h3><button class="white" title="返回模板">返回</button></header>'+
+     picture(selected,stage)+'<footer><button class="purple" aria-label="缩小">−</button><button class="yellow galScale" aria-label="复位视角"></button><button class="purple" aria-label="放大">＋</button></footer>'
+    layer.querySelector('.galBook').inert=true
+    layer.append(pane)
+    paint(printKey(selected,stage))
+    const frame=pane.querySelector('.galArt'),canvas=frame.querySelector('canvas')
+    const [back,less,reset,more]=pane.querySelectorAll('button')
+    let scale=1,x=0,y=0
+    function apply(){
+      const w=frame.clientWidth,h=frame.clientHeight
+      const ratio=canvas.width/(canvas.height||1)
+      const maxX=Math.max(0,(Math.min(w,h*ratio)*scale-w)*.5)
+      const maxY=Math.max(0,(Math.min(h,w/ratio)*scale-h)*.5)
+      x=clamp(x,-maxX,maxX);y=clamp(y,-maxY,maxY)
+      canvas.style.transform='translate('+x+'px,'+y+'px) scale('+scale+')'
+      reset.textContent=Math.round(scale*100)+'% · 复位'
+      less.disabled=scale<=1;more.disabled=scale>=4
+    }
+    function center(){
+      const [a,b]=pointers.values(),r=frame.getBoundingClientRect()
+      return {x:(a.x+(b||a).x-r.left-r.right)/2,y:(a.y+(b||a).y-r.top-r.bottom)/2,
+       gap:b?Math.max(1,Math.hypot(a.x-b.x,a.y-b.y)):1}
+    }
+    frame.onpointerdown=e=>{
+      if(pointers.size>=2||e.button!==0)return
+      frame.setPointerCapture(e.pointerId)
+      pointers.set(e.pointerId,{x:e.clientX,y:e.clientY})
+    }
+    frame.onpointermove=e=>{
+      if(!pointers.has(e.pointerId))return
+      const before=center()
+      pointers.set(e.pointerId,{x:e.clientX,y:e.clientY})
+      const after=center(),old=scale
+      scale=clamp(scale*after.gap/before.gap,1,4)
+      x=after.x+(x-before.x)*scale/old
+      y=after.y+(y-before.y)*scale/old
+      apply()
+    }
+    frame.onpointerup=frame.onpointercancel=frame.onlostpointercapture=e=>pointers.delete(e.pointerId)
+    const resize=new ResizeObserver(apply)
+    resize.observe(frame)
+    back.onclick=()=>{resize.disconnect();closeZoom()}
+    less.onclick=()=>{scale=Math.max(1,scale-.5);apply()}
+    more.onclick=()=>{scale=Math.min(4,scale+.5);apply()}
+    reset.onclick=()=>{scale=1;apply()}
+    apply();back.focus({preventScroll:true})
+  }
  function focus(i,keyboard=false){
    selected=+i
    const item=entries[selected]
@@ -70809,7 +70989,17 @@ const Gallery=(()=>{
    grid.style.gridTemplateColumns=fit?'repeat('+Math.ceil(entries.length/rows)+',minmax(0,1fr))':''
    grid.style.gridAutoRows=fit?'calc((100% - '+(rows-1)*1.08+'em)/'+rows+')':''
  }
- window.addEventListener('resize',fitHeads)
+ let previousWidth=innerWidth
+ window.addEventListener('resize',()=>{
+   fitHeads()
+   // Keep the selected specimen in view as the grid changes column count.
+   // Ignore a mobile browser toolbar opening during ordinary vertical scroll.
+   if(previousWidth===innerWidth)return
+   previousWidth=innerWidth
+   if(overlay==='gallery')requestAnimationFrame(()=>{
+     layer.querySelector('.galCard[aria-pressed=true]')?.scrollIntoView({block:'nearest',inline:'nearest'})
+   })
+ })
  function headGrid(view){
    portrait=view
    cache=portraits[view]
@@ -70840,14 +71030,14 @@ const Gallery=(()=>{
    shown=entries.map(it=>it.i)
    showLayer('gallery','<article class="galBook galFaceBook" role="dialog" aria-modal="true" aria-labelledby="galTitle">'+
      '<header><h2 id="galTitle">头型图鉴 <i>HEADS</i></h2><nav class="galFilter" aria-label="头像视角">'+
-     [...stages,'其他'].map((name,i)=>btn('headTier:'+i,name)).join('')+'　'+btn('galleryView:angle','斜侧面')+btn('galleryView:front','正面')+'</nav>'+
+     [...stages,'其他'].map((name,i)=>btn('headTier:'+i,name)).join('')+btn('galleryView:angle','斜侧面')+btn('galleryView:front','正面')+'</nav>'+
      '<div class="galNav">'+btn('close',ic('back')+'返回捏脸','white')+'</div></header>'+
      '<section id="galHeads" class="scroll" aria-label="选择头型"></section>'+
      '<footer><b>点击头像更换头型</b><span>方向键浏览　·　Enter 选用　·　Esc 返回</span></footer></article>','galleryMode')
    headGrid(view)
  }
  Object.assign(actions,{
-   galleryPick:i=>focus(i),galleryFilter:k=>list(k),
+    galleryPick:i=>focus(i),galleryFilter:k=>list(k),galleryZoom:zoom,
    galleryRandom:()=>focus(pick(shown.filter(i=>i!==selected))??selected,true),
    galleryStage:setStage,galleryApply:()=>actions.preset(String(selected),stage),
    headTier:i=>heads(i,portrait),galleryView:headGrid,
@@ -70858,6 +71048,10 @@ const Gallery=(()=>{
  })
  document.addEventListener('keydown',ev=>{
    if(overlay!=='gallery')return
+    if($('#galLoupe')){
+     if(ev.key==='Escape'){ev.preventDefault();ev.stopImmediatePropagation();$('#galLoupe header button').click()}
+     return
+    }
    if(ev.key==='Escape'){ev.preventDefault();ev.stopImmediatePropagation();closeLayer();return}
    if(!portrait&&/^[1-3]$/.test(ev.key)){
      ev.preventDefault();ev.stopImmediatePropagation();setStage(Number(ev.key)-1);return
@@ -70942,7 +71136,7 @@ const Chain=(()=>{
   const idx=step(d)
   return '<nav id="lifeStages" aria-label="切换进化形态">'+labels.map((label,i)=>btn('stage:'+i,'<small>0'+(i+1)+'</small>'+label,i===idx?'yellow':'white','编辑'+label+' · Lv.'+levels[i])).join('')+
    btn('chain','进化链 '+ic('next'),'purple')+
-   (['shape','paint','motion'].includes(tab)||walk?btn('compareScale',compareScale?'等比 '+Growth.label(d):'近看','black','在设定比例和放大编辑之间切换'):'')+'</nav>'
+   (['shape','paint','motion'].includes(tab)||walk?btn('compareScale',scaleEnabled()?'等比 '+Growth.label(d):'近看','black','在设定比例和放大编辑之间切换'):'')+'</nav>'
  }
  function refresh(){
   const info=$('#chainInfo')
@@ -70952,6 +71146,7 @@ const Chain=(()=>{
  }
  function open(){
   ensure()
+  const scroll=layer.querySelector('.lifeCards')?.scrollTop
   const all=forms(d),idx=step(d),template=d.evolution.template
   const cards=all.map((f,i)=>{
    const t=Sim.traits(f)
@@ -70969,6 +71164,7 @@ const Chain=(()=>{
    '<div class="lifeCards">'+cards+'</div><div class="lifeHint">Lv.6 和 Lv.12 击败首领后换形态、学天赋。Lv.18 击败最终首领，完成终极进化。</div></div>','chainMode')
   const pictures=Gallery.lineup(all)
   layer.querySelectorAll('.study').forEach((b,i)=>b.appendChild(pictures[i]))
+  if(scroll)layer.querySelector('.lifeCards').scrollTop=scroll
   for(const field of layer.querySelectorAll('[data-choice]'))field.onchange=()=>{
    const i=+field.dataset.choice
    checkpoint();all[i].talent=field.value;d=pack(all,idx,template)
@@ -70984,7 +71180,7 @@ const Chain=(()=>{
   part=node=0;walk=false;change();studioUI();open();toast('已复制前一阶外观，可在工作台撤销')
  }
  Object.assign(actions,{
-  compareScale:()=>{compareScale=!compareScale;zoom=1;studioUI()},
+  compareScale:()=>{if(smallBench.matches)compactScale=!compactScale;else compareScale=!compareScale;zoom=1;studioUI()},
   stage:show,chain:open,inherit:i=>inherit(+i),
   editForm:i=>{closeLayer();show(i)},
   donor:()=>Donor.open()
@@ -71606,11 +71802,13 @@ const Workshop06=(()=>{
   const badge=base?ic('bone'):art?'<svg viewBox="0 0 64 64" stroke="currentColor" fill="none" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">'+art+'</svg>':tile(id)
   const head='<header class="workHeader"><div><h2 id="workTitle">生物武装！</h2><b>改造室 <i>／ MUTATION</i></b></div>'+
     btn('workBack',ic('back')+' 返回三选一 <kbd>ESC</kbd>','white')+'</header>'
+  const touch=matchMedia('(any-pointer:coarse)').matches
+  const hint=touch?'点模型换位 · 双指缩放':fresh?'点模型换位 · Shift 点部件选中 · 滚轮缩放':'Shift 点部件切换 · 仅影响本局'
   const viewer='<section class="workViewer"><header><h3>'+esc(body.name)+'</h3><b>'+labels[stage]+'</b>'+
     '<span id="workState">试装预览</span></header>'+selector+
     '<div id="workStage"><canvas width="1" height="1" id="workCanvas" aria-label="旋转并点击怪兽选择安装点"></canvas>'+
     '<div id="workSight" hidden><i></i></div></div>'+
-    '<footer><span id="workHint">'+(notice?esc(notice)+'　·　':'')+(notice?'本局确认后生效':fresh?'点模型换位 · Shift 点部件选中 · 滚轮缩放':'Shift 点部件切换 · 仅影响本局')+'</span>'+
+    '<footer><span id="workHint">'+(notice?esc(notice)+'　·　本局确认后生效':hint)+'</span>'+
     (fresh?'':btn('workIncoming','返回新武装','yellow'))+
     btn('workMove',ic('play')+' 试走','black')+btn('workView',ic('undo')+' 视角复位','white')+'</footer></section>'
   const controls='<section class="workControls paper">'+
@@ -71801,23 +71999,40 @@ const Workshop06=(()=>{
    if(!point)return
    walking=false;slot(point.t<1.5?1:2)
   }
+  // Rebase after either finger lifts. A zoom must never install or move
+  // a part, even if the first finger stayed motionless throughout.
+  const fingers=new Map()
+  function rebase(moved){
+   const [a,b]=fingers.values()
+   drag=!a?null:b?{distance:Math.max(8,Math.hypot(a.x-b.x,a.y-b.y)),zoom,moved:true}:
+    {x:a.x,y:a.y,yaw,tilt,moved}
+  }
   canvas.onpointerdown=e=>{
-   if(!e.isPrimary||e.button!==0)return
-   e.preventDefault();drag={id:e.pointerId,x:e.clientX,y:e.clientY,yaw,tilt}
+   if(e.button!==0||fingers.size>=2||(!e.isPrimary&&e.pointerType!=='touch'))return
+   e.preventDefault()
+   fingers.set(e.pointerId,{x:e.clientX,y:e.clientY})
    canvas.setPointerCapture(e.pointerId)
+   rebase(!e.isPrimary)
   }
   canvas.onpointermove=e=>{
-   if(!drag||drag.id!==e.pointerId)return
+   const p=fingers.get(e.pointerId)
+   if(!p)return
+   p.x=e.clientX;p.y=e.clientY
+   if(fingers.size===2){
+    const [a,b]=fingers.values()
+    zoom=clamp(drag.zoom*Math.hypot(a.x-b.x,a.y-b.y)/drag.distance,.64,2.1)
+    queue();return
+   }
    const x=e.clientX-drag.x,y=e.clientY-drag.y
-   if(!drag.moved&&Math.hypot(x,y)<4)return
+   if(!drag.moved&&Math.hypot(x,y)<(e.pointerType==='touch'?8:4))return
    drag.moved=true;yaw=drag.yaw+x*.011;tilt=clamp(drag.tilt+y*.009,-.45,1.28);queue()
   }
-  canvas.onpointerup=e=>{
-   if(drag?.id!==e.pointerId)return
-   if(!drag.moved)place(e)
-   drag=null
+  canvas.onpointerup=canvas.onpointercancel=canvas.onlostpointercapture=e=>{
+   if(!fingers.delete(e.pointerId))return
+   const tap=e.type==='pointerup'&&!drag.moved
+   rebase(true)
+   if(tap)place(e)
   }
-  canvas.onpointercancel=canvas.onlostpointercapture=()=>{drag=null}
   canvas.onwheel=e=>{e.preventDefault();zoom=clamp(zoom*Math.exp(-.001*e.deltaY),.64,2.1);queue()}
   for(const k of fields){
    const field=$('#work-'+k)
@@ -71914,17 +72129,55 @@ function renderTape(){
  }
  tape.onchange=e=>{if(e.target.dataset.r==='value')e.target.value=draft[+e.target.closest('.line').dataset.idx].value}
  for(const b of tape.querySelectorAll('.grip'))b.onpointerdown=e=>{
-  const line=b.closest('.line');const start=e.clientY
-  b.setPointerCapture(e.pointerId)
-  const find=y=>{const all=[...tape.children];let j=all.findIndex(x=>x.getBoundingClientRect().bottom>y);return j<0?draft.length-1:j}
-  b.onpointermove=ev=>{
-   if(ev.clientY<tape.getBoundingClientRect().top+24)tape.scrollTop-=8
-   if(ev.clientY>tape.getBoundingClientRect().bottom-24)tape.scrollTop+=8
-   for(const child of tape.children)child.classList.toggle('dest',+child.dataset.idx===find(ev.clientY))
-   line.style.opacity=.6
+  if(e.button!==0||!e.isPrimary)return
+  const line=b.closest('.line'),start=e.clientY,from=+line.dataset.idx
+  let y=start,moving=false,job=0,previous=0
+  const all=[...tape.children]
+  const find=()=>{const j=all.findIndex(x=>x.getBoundingClientRect().bottom>y);return j<0?all.length-1:j}
+  function feedback(){
+   const j=find()
+   for(const child of all)child.classList.toggle('dest',child===all[j])
   }
-  b.onpointerup=ev=>{const i=+line.dataset.idx;let j=Math.abs(ev.clientY-start)<8?i:find(ev.clientY);moveRule(i,j)}
-  b.onpointercancel=()=>renderTape()
+  // Continue to scroll when a stationary finger is held against either edge.
+  function slide(now){
+   job=0
+   if(!moving||!tape.isConnected)return
+   const rect=tape.getBoundingClientRect(),edge=Math.min(38,rect.height*.19)
+   const speed=clamp((y-rect.bottom+edge)/edge,0,1)-clamp((rect.top+edge-y)/edge,0,1)
+   if(!speed)return
+   const old=tape.scrollTop
+   tape.scrollTop+=speed*(previous?Math.min(34,now-previous):16)*.52
+   previous=now
+   if(tape.scrollTop!==old){feedback();job=requestAnimationFrame(slide)}
+  }
+  function finish(ev){
+   if(ev.pointerId!==e.pointerId)return
+   b.onpointerup=b.onpointercancel=b.onpointermove=b.onlostpointercapture=null
+   cancelAnimationFrame(job)
+   if(!moving)return
+   line.style.opacity=''
+   for(const child of all)child.classList.remove('dest')
+   if(ev.type!=='pointerup')return
+   y=ev.clientY
+   const to=find()
+   if(to!==from)moveRule(from,to)
+  }
+  b.setPointerCapture(e.pointerId)
+  b.onpointermove=ev=>{
+   if(ev.pointerId!==e.pointerId)return
+   y=ev.clientY
+   if(!moving&&Math.abs(y-start)<7)return
+   moving=true
+   line.style.opacity=.6
+   feedback()
+   if(!job)job=requestAnimationFrame(slide)
+  }
+  b.onpointerup=b.onpointercancel=b.onlostpointercapture=finish
+ }
+ for(const input of tape.querySelectorAll('input[type=number]')){
+  input.inputMode='numeric'
+  input.enterKeyHint='done'
+  input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)input.blur()}
  }
  previewBrain()
 }
@@ -71939,11 +72192,14 @@ function previewBrain(){
  $('#explain').textContent=Sim.actions[pre.action]+(pre.target?' · '+(pre.target.name||foods[pre.target.kind]):'')
  const v=pre.values
  const sensors=researchConditions.slice(0,practice.meta.nodes).map(k=>Sim.conds[k]+' '+v[k])
- $('#senses').textContent='追兵 '+v.enemies+(v.boss?'　首领在场 1　首领蓄力 '+v.danger:'　无人机 '+v.drones)+'　食物 '+v.food+'　能量 '+v.energy+'%'+(sensors.length?'\n'+sensors.join('　'):'')
+ const status=['追兵 '+v.enemies,...(v.boss?['首领在场 1','首领蓄力 '+v.danger]:['无人机 '+v.drones]),'食物 '+v.food,'能量 '+v.energy+'%']
+ const group=values=>values.map(str=>'<span>'+esc(str)+'</span>').join('　')
+ $('#senses').innerHTML=group(status)+(sensors.length?'\n'+group(sensors):'')
 }
 function moveRule(i,j){
  if(j>=0&&j<draft.length)draft.splice(j,0,...draft.splice(i,1))
  keptScroll=$('#tape').scrollTop;renderTape()
+ $('#tape').children[j]?.scrollIntoView({block:'nearest'})
 }
 function saveProgram(start){
  if(mode==='edit'){
@@ -71956,14 +72212,15 @@ function saveProgram(start){
 function putRule(r,first){
  if(draft.length>=ruleLimit())return toast('最多写 '+ruleLimit()+' 条本能，请先删除一条')
  const at=first?0:draft.findIndex(t=>t.cond==='always')
- draft.splice(at<0?draft.length:at,0,copy(r))
- keptScroll=0;renderTape()
- $('#tape').children[draft.findIndex(x=>x.action===r.action&&x.cond===r.cond)]?.scrollIntoView({block:'nearest'})
+  const pos=at<0?draft.length:at
+  draft.splice(pos,0,copy(r))
+  keptScroll=$('#tape').scrollTop;renderTape()
+  $('#tape').children[pos]?.scrollIntoView({block:'nearest'})
 }
 Object.assign(actions,{
  program:()=>program(),cancelBrain:()=>{closeLayer();if(s)updateHud()},
- defaults:()=>{draft=Sim.defaults(practice.d);renderTape()},
- up:i=>moveRule(+i,+i-1),down:i=>moveRule(+i,+i+1),del:i=>{if(draft.length===1)return toast('至少保留一条本能');draft.splice(+i,1);renderTape()},
+ defaults:()=>{draft=Sim.defaults(practice.d);keptScroll=0;renderTape()},
+ up:i=>moveRule(+i,+i-1),down:i=>moveRule(+i,+i+1),del:i=>{if(draft.length===1)return toast('至少保留一条本能');keptScroll=$('#tape').scrollTop;draft.splice(+i,1);renderTape()},
  moreRule:()=>putRule({cond:'energy',op:'<',value:50,action:'eat'},false),
  apply:()=>saveProgram(true),saveBrain:()=>saveProgram(false)
 })
@@ -73415,6 +73672,40 @@ const Opening=(()=>{
  },true)
 })();
 
+// Use the visible viewport only while the software keyboard covers a field.
+// The canvas keeps layout viewport coordinates for ray casting during rotation.
+;(()=>{
+ const view=window.visualViewport
+ let queued=0
+ function sync(){
+  queued=0
+  const field=document.activeElement
+  const typing=field?.matches('#name,#namingInput')
+  const shown=typing&&view&&view.scale<1.05&&innerHeight-view.height>74
+  if(shown){
+   app.style.setProperty('--key-height',Math.round(view.height)+'px')
+   app.style.setProperty('--key-top',Math.round(view.offsetTop)+'px')
+   app.dataset.keyboard=view.height<315?'short':'open'
+   if(field.id==='namingInput')layer.scrollTop=0
+  }else if(app.hasAttribute('data-keyboard')){
+   delete app.dataset.keyboard
+   app.style.removeProperty('--key-height')
+   app.style.removeProperty('--key-top')
+  }
+ }
+ function queue(){if(!queued)queued=requestAnimationFrame(sync)}
+ document.addEventListener('focusin',queue)
+ document.addEventListener('focusout',queue)
+ view?.addEventListener('resize',queue)
+ view?.addEventListener('scroll',queue)
+ window.addEventListener('pageshow',queue)
+ // Keep the scene still in the background and clear captures on app switches.
+ document.addEventListener('visibilitychange',()=>{if(document.hidden)resetStageTouches()})
+ app.addEventListener('contextmenu',e=>{
+  if(e.target===world||e.target.closest('#nodes,#workCanvas,#donView'))e.preventDefault()
+ })
+})()
+
 const cams=['追踪','街拍','俯视']
 const formLabels=['一阶','二阶','三阶'],formLevels=[1,6,12],bossLevels=[6,12,18]
 let cam=0,rate=1,turn=0,shownEvent=null,fxTime=0,lastUi=0,ending=0,lastFrame=performance.now(),wasWalk=0
@@ -73716,7 +74007,10 @@ function frameEncounter(h,dist,angle,tilt,load,dt,span,bodyHeight){
   const depth=Math.abs(dy*Math.sin(tilt)+forward*Math.cos(tilt))
   const tan=Math.tan(camera.fov*Math.PI/360)
   const horizontalFit=(lateral*.55+Math.max(span*.42,head*.54))/(tan*camera.aspect*.73)
-  const verticalFit=(vertical*.55+Math.max(bodyHeight*.54,head*.58))/(tan*.66)
+  // The news strip and controls cover the lower third on a short phone.
+  // Frame the duel between them and the top health bar.
+  const room=innerHeight<=510&&camera.aspect>1?.48:.66
+  const verticalFit=(vertical*.55+Math.max(bodyHeight*.54,head*.58))/(tan*room)
   extra=Math.max(0,(Math.max(horizontalFit,verticalFit)+depth*.52)/zoom-dist)*follow
  }else{
   shot.enemy=null
@@ -73851,6 +74145,8 @@ function renderCity(dt){
  const closeup=intro&&s.boss.progress<.94&&cam===0&&!preview&&prefs.shake&&!matchMedia('(prefers-reduced-motion: reduce)').matches
  creature.root.visible=shadow.visible=!closeup
  if(closeup)arrivalShot(s.boss)
+ else if(s.boss&&!preview&&cam===0&&innerHeight<=510&&camera.aspect>1)
+  camera.setViewOffset(innerWidth,innerHeight,0,innerHeight*.061,innerWidth,innerHeight)
  if(intro&&s.boss.progress>=.55&&cityFrame.landed!==s.boss){
   cityFrame.landed=s.boss
   const v=s.boss.variant
@@ -73903,7 +74199,8 @@ function revealForm(before,chosen){
 }
 document.addEventListener('pointerdown',endBurst,true)
 function gameMenu(){
- modal('社团活动中','<p>这次观察已进行 '+clockStr(s.t)+'　·　LV.'+s.level+' / 18　·　首领 '+(s.cleared??s.stage)+' / 3</p><p>拖动空白处旋转镜头，滚轮缩放。点小地图查看食物与追兵。</p><p>在 LV.6、12、18 迎战首领。前两场胜利解锁新形态，击败最后的首领即可成为城市级巨兽。</p><div class="stack">'+btn('close','继续观察','yellow')+btn('prefs','游戏设置','white')+btn('genes','成长记录','white')+btn('retire','结束本局','black')+'</div>')
+ const zoomHint=matchMedia('(any-pointer:coarse)').matches?'双指捏合缩放':'滚轮缩放'
+ modal('社团活动中','<p>观察 '+clockStr(s.t)+'　·　LV.'+s.level+'/18　·　首领 '+(s.cleared??s.stage)+'/3</p><p>拖动空白处旋转镜头，'+zoomHint+'。点小地图查看食物与追兵。</p><p>在 LV.6、12、18 迎战首领。前两场胜利解锁新形态，击败最后的首领即可成为城市级巨兽。</p><div class="stack">'+btn('close','继续观察','yellow')+btn('prefs','游戏设置','white')+btn('genes','成长记录','white')+btn('retire','结束本局','black')+'</div>','battleMenu')
 }
 function bigMap(){
  modal(s.cityName+' · 觅食地图','<div class="atlas"><canvas width="680" height="680" id="expanded"></canvas><div><div class="mapKey"><b>怪兽朝向</b><b>可食目标</b><b>防卫队</b><b>首领</b></div><p>黄圈是目标，虚线是感知范围。</p><p>灰色是废墟，深色区域已停电。</p><p class="sites">'+s.landmarks.map((m,i)=>'◆ '+m.name).join('　')+'</p><b>只供观察</b></div></div>')
