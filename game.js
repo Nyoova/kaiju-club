@@ -55221,10 +55221,95 @@ const Sim = (() => {
       exposed:s.boss?.exposed?1:0,shielded:s.shield>0&&s.shieldUntil>s.t?1:0,enraged:s.boss?.enraged?1:0,
       enemies:seen.length,drones:drones.length,energy:Math.floor(s.energy),hp:Math.ceil(s.hp),level:s.level,stars:s.stars,food}};
   }
+  // A wire is a condition and a normal action, followed by at most one
+  // matching branch. Only committed decisions may advance that sequence.
+  const followActions={counter:'attack',snack:'eat',mend:'rest',escape:'flee'};
+  const isFollow=id=>typeof id==='string'&&Object.hasOwn(followActions,id);
+  function circuitMove(s,scan,wire,next=null){
+    const {from,to,then}=wire;
+    const action=next?followActions[next]:to;
+    if(typeof action!=='string'||s.cool[action]>0)return null;
+    let target=null;
+    if(action==='attack'||action==='flee'){
+      target=scan.seen[0];
+      if(!target)return null;
+    }else if(action==='eat'){
+      target=scan.meal;
+      if(!target||next&&s.energy>=70)return null;
+    }else if(action==='rest'){
+      if(s.energy<=1||s.hp>=(next?85:99.95))return null;
+    }else return null;
+    return {action,target,circuit:{from,to,then:Array.isArray(then)?then.filter(isFollow):[],next}};
+  }
+  function branch(s,scan,wire){
+    if(Array.isArray(wire?.then))for(const id of wire.then){
+      if(!isFollow(id))continue;
+      const move=circuitMove(s,scan,wire,id);
+      if(move)return move;
+    }
+    return null;
+  }
+  const followUp=(s,wire)=>branch(s,scan(s),wire)?.circuit.next??null;
+  function circuitDecision(s,board,scan){
+    if(board?.v!==1||!Array.isArray(board.wires)||!board.wires.length)return null;
+    const {values,seen,meal}=scan,nodes=s.meta?.nodes??0;
+    const wire=s.circuit,flow=wire&&s.circuitFlow?.board===board?s.circuitFlow:null;
+    // New danger cancels a follow-up. With no dedicated danger wire the
+    // normal rules (including an explicitly chosen rush strategy) take over.
+    if(values.danger){
+      for(const w of board.wires)if(w?.from==='danger'){
+        const move=circuitMove(s,scan,w);
+        if(move)return move;
+      }
+      return null;
+    }
+    const dodging=flow&&!wire.next&&wire.from==='danger'&&wire.to==='flee';
+    if(dodging&&s.boss?.phase==='strike')return circuitMove(s,scan,wire);
+    // Even a board filled with combat pieces must allow emergency feeding.
+    if(s.energy<12&&meal){
+      const eatWire=board.wires.find(w=>w?.from==='hungry'&&w.to==='eat');
+      if(eatWire)return circuitMove(s,scan,eatWire);
+      return {action:'eat',target:meal,circuit:null};
+    }
+    if(flow){
+      const complete=flow.done||dodging&&s.boss?.phase==='recover';
+      if(wire.next){
+        if(!complete&&s.t<flow.until){
+          const move=circuitMove(s,scan,wire,wire.next);
+          if(move)return move;
+        }
+      }else if(complete){
+        const move=branch(s,scan,wire);
+        if(move)return move;
+      }else if(wire.then.length&&!dodging&&(wire.to==='rest'||wire.to==='flee')){
+        // Healing past 50% or outrunning one pursuer shouldn't silently
+        // cancel a timed combo before it has had a second to finish.
+        const move=circuitMove(s,scan,wire);
+        if(move)return move;
+      }
+    }
+    const patrol=seen.filter(e=>!e.boss).length;
+    const active={crowd:patrol>=3,enemy:patrol>0,hungry:s.energy<22,hurt:s.hp<50,
+      opening:nodes>=1&&values.exposed,shield:nodes>=2&&values.shielded&&seen.length,
+      rage:nodes>=3&&values.enraged};
+    for(const w of board.wires)if(typeof w?.from==='string'&&Object.hasOwn(active,w.from)&&active[w.from]){
+      const move=circuitMove(s,scan,w);
+      if(move)return move;
+    }
+    return null;
+  }
+  function resetCircuit(s){
+    s.circuit=null;s.circuitFlow=null;s.direction=null;s.think=0;
+  }
+  function finishCircuit(s){
+    if(!s.circuitFlow)return;
+    s.circuitFlow.done=true;s.think=0;
+  }
   function preview(s,rules=s.rules) {
-    const {seen,drones,meal,values}=scan(s);
+    const scene=scan(s),{seen,meal,values}=scene;
+    const move=circuitDecision(s,rules[0]?.puzzle,scene);
     const nodes=s.meta?.nodes??0;
-    let index=-1,action='walk',target=null;
+    let index=-1,action=move?.action??'walk',target=move?.target??null;
     const reasons=rules.map((r,i)=>{
       if(i>=10+nodes)return '已超出规则上限';
       if(nodeKeys.indexOf(r.cond)>=nodes)return '尚未解锁此条件';
@@ -55237,11 +55322,12 @@ const Sim = (() => {
       if(['attack','flee'].includes(a)) {t=r.cond==='boss'&&s.boss?s.boss:seen[0];if(!t)return '没有追兵';}
       else if(a==='eat') {t=meal;if(!t)return '食物补给中';}
       else if(a==='rest'&&(s.hp>=99.95||s.energy<=1))return s.hp>=99.95?'生命已满':'能量不足';
+      if(move)return move.circuit?'战术拼图优先':'优先补充能量';
       if(index>=0)return '优先执行第 '+(index+1)+' 条';
       index=i;action=a;target=t;
       return t?'目标 · '+(t.name||names[t.kind])+' '+Math.ceil(len(s,t))+' 米':'满足条件';
     });
-    return {index,action,target,reasons,values};
+    return {index,action,target,reasons,values,circuit:move?.circuit??null};
   }
   function emit(s,type,text,target=s,from) {
     const e={t:s.t,text,type,x:target.x,z:target.z};
@@ -55537,6 +55623,7 @@ const Sim = (() => {
     ['镇星','星坠重压',23,4250,22,11.7,1.42,1.05,1.07,[.65],56,74]
   ];
   function challenge(s){
+    if(s.circuit)resetCircuit(s);
     const rank=s.cleared,variant=3*rank+Math.floor(3*random(s));
     const [name,skill,height,hp]=champions[variant];
     const family=['蒙面骑士','超级机器人','光之巨人'][rank];
@@ -55558,6 +55645,7 @@ const Sim = (() => {
     emit(s,'boss','强敌出现 · '+name,e).variant=variant;
   }
   function winDuel(s,e){
+    if(s.circuit)resetCircuit(s);
     s.boss=null;s.cleared++;s.duels.push({name:e.name,variant:e.variant,time:e.age,playerLoss:e.playerLoss,playerHits:e.playerHits});
     s.patrol=13;s.think=0;s.direction=null;s.detour=null;s.dazed=0;
     Object.assign(emit(s,'bossDown',e.name+' 击破！',e),{variant:e.variant,height:e.height});
@@ -55699,6 +55787,7 @@ const Sim = (() => {
       }
       if(previous===1){
         phase(e,'recover',c[8]+(!e.connected&&(v===0||v===2)?.98:0));
+        if(s.circuit?.from==='danger')s.think=0;
         if(!e.connected)emit(s,'tip','避开了'+e.skill+'！');
       }
       return;
@@ -55730,7 +55819,14 @@ const Sim = (() => {
     emit(s,'spawn',first?'巡逻无人机发现了你！':'防卫队增援 × '+n,reinforcement).unit=names[reinforcement.kind];
   }
   function decide(s) {
-    const p=preview(s);
+    const p=preview(s),c=p.circuit,old=s.circuit;
+    if(c){
+      const board=s.rules[0].puzzle,flow=s.circuitFlow;
+      if(!flow||flow.board!==board||flow.done||old.from!==c.from||old.to!==c.to||old.next!==c.next){
+        s.circuitFlow={board,elapsed:0,done:false,until:s.t+1.6};
+      }
+    }else if(old)s.circuitFlow=null;
+    s.circuit=c;
     if(p.action!==s.action) s.direction=null;
     s.action=p.action;s.index=p.index;s.target=p.target;s.think=.20;
   }
@@ -56316,6 +56412,8 @@ const Sim = (() => {
       if(s.bite<=0)s.think=0;
       return;
     }
+    const flow=s.circuitFlow;
+    if(flow&&(flow.board!==s.rules[0]?.puzzle||s.circuit.next&&s.t>=flow.until||s.energy<12&&s.action!=='eat'))s.think=0;
     if(s.think<=0||s.target?.hp<=0||s.target?.active===false)decide(s);
     const e=s.target;
     const speed=s.stats.speed*(has(s,'speed')?1.35:1)*(has(s,'flightWing')?1.18:1)*(s.boost>s.t?1.7:1);
@@ -56325,6 +56423,7 @@ const Sim = (() => {
         if(len(s,e)<=range+(e.kind==='meat'?1.5:3.25)) {
           s.angle=Math.atan2(e.z-s.z,e.x-s.x);
           eat(s,e);
+          finishCircuit(s);
         } else s.walking=move(s,e,speed,dt);
         break;
       }
@@ -56336,6 +56435,7 @@ const Sim = (() => {
       case 'attack':{
         if(pursue(s,e,speed,dt,3+2*s.scale)&&s.attackCD<=0) {
           strike(s,e,meleeDamage(s),'attack');
+          finishCircuit(s);
           s.attackCD=.78;
           s.bite=.32;
         }
@@ -56347,6 +56447,12 @@ const Sim = (() => {
         break;
       }
       case 'rest':s.hp=Math.min(100,s.hp+dt*5.5);break;
+    }
+    // Count executed frames, not time spent stunned, hidden or ramming.
+    // A boss dodge finishes with the entire volley, not after its first hit.
+    if(s.circuitFlow&&(s.action==='rest'||s.action==='flee'&&(s.circuit.from!=='danger'||s.circuit.next))){
+      s.circuitFlow.elapsed+=dt;
+      if(s.circuitFlow.elapsed>=1-1e-8)finishCircuit(s);
     }
   }
   function streetTraffic(s,old=0){
@@ -56502,7 +56608,7 @@ const Sim = (() => {
     }
     if(s.result||s.choices)s.acc=0;
   }
-  return {create,step,choose,future,outfitted,preview,defaults,genes,conds,conditions,actions,available,traits,meleeDamage,patrolPower};
+  return {create,step,choose,future,outfitted,preview,resetCircuit,followUp,defaults,genes,conds,conditions,actions,available,traits,meleeDamage,patrolPower};
 })();
 
 // Only the ordered rules are saved. Recognise a quick plan again on opening
@@ -56535,6 +56641,7 @@ const Tactics=(()=>{
  }
  function decode(d,rules){
   if(!Array.isArray(rules)||rules.length<6||rules.length>8)return null
+  if(rules[0]?.puzzle?.v===1){const {puzzle,...first}=rules[0];rules=[first,...rules.slice(1)]}
   const boss=rules[0]?.cond==='danger'?'dodge':'rush'
   const first=boss==='dodge'?1:0
   const supply=Object.keys(supplies).find(k=>supplies[k][0]===rules[first]?.value)
@@ -56566,6 +56673,242 @@ const Tactics=(()=>{
   return 'mixed'
  }
  return {plans,compile,decode,identify}
+})()
+
+// The board is a compact, serializable extension to the existing rule list.
+// All coordinates refer to the top-left of the *rotated* bounding rectangle.
+const Puzzle=(()=>{
+ const size=5,domino=[[0,0],[1,0]],single=[[0,0]],corner=[...domino,[1,1]]
+ const defs={}
+ const add=(type,id,name,tip,cells,level=0)=>{defs[id]={type,id,name,tip,cells,level}}
+ const sense=(id,name,tip,level)=>add('sense',id,name,tip,domino,level)
+ sense('danger','蓄力','首领正在蓄力。接上闪避可以避开重击。')
+ sense('crowd','被围','附近出现至少三名追兵，不包括首领。')
+ sense('hungry','饥饿','能量低于 22% 时触发。')
+ sense('hurt','重伤','生命低于 50% 时触发。')
+ sense('enemy','遇敌','附近有普通追兵时触发。')
+ sense('opening','破绽','首领出招后，趁它露出破绽行动。',1)
+ sense('shield','护盾','护盾生效且有敌人时触发。',2)
+ sense('rage','狂暴','首领进入半血强化时触发。',3)
+ add('act','flee','闪避','远离威胁。躲开首领的招式后再接追招。',corner)
+ add('act','attack','反击','追上敌人发动攻击，命中后可接追招。',[...domino,[0,1]])
+ add('act','eat','进食','寻找符合食性的目标，吃到后可接追招。',domino)
+ add('act','rest','休息','消耗能量恢复生命，休息后可接追招。',domino)
+ add('after','counter','追击','附近还有敌人时，追上去再打。',single)
+ add('after','snack','加餐','能量低于 70% 时，再找一份食物。',single)
+ add('after','mend','包扎','生命低于 85% 时，停下休息回血。',single)
+ add('after','escape','拉开','附近仍有敌人时，拉开距离。',single)
+ const dirs=[[1,0],[0,1],[-1,0],[0,-1]]
+ function shape(id,r=0){
+  let cells=defs[id].cells
+  for(let i=0;i<r;i++)cells=cells.map(([x,y])=>[-y,x])
+  const x0=Math.min(...cells.map(c=>c[0])),y0=Math.min(...cells.map(c=>c[1]))
+  return cells.map(([x,y])=>[x-x0,y-y0])
+ }
+ const cells=p=>shape(p.id,p.r).map(([x,y])=>[p.x+x,p.y+y])
+ const key=(x,y)=>x+size*y
+ const inside=(x,y)=>x>=0&&x<size&&y>=0&&y<size
+ function slots(pieces,except){
+  const grid=[]
+  for(const p of pieces)if(p.id!==except)for(const [x,y] of cells(p))grid[key(x,y)]=p
+  return grid
+ }
+ function fits(pieces,p){
+  const g=slots(pieces,p.id)
+  return cells(p).every(([x,y])=>inside(x,y)&&!g[key(x,y)])
+ }
+ function sanitize(pieces,nodes=0){
+  const list=[]
+  if(Array.isArray(pieces))for(const p of pieces.slice(0,24)){
+   if(typeof p?.id!=='string'||!Object.hasOwn(defs,p.id)||defs[p.id].level>nodes||list.some(q=>q.id===p.id))continue
+   const {id,x,y,r}=p
+   if(![x,y,r].every(Number.isInteger)||r<0||r>3||!fits(list,p))continue
+   list.push({id,x,y,r})
+  }
+  return list
+ }
+ const order=(a,b)=>key(a.x,a.y)-key(b.x,b.y)
+ function connect(pieces){
+  const grid=slots(pieces),wires=[],ports=[],joins=[]
+  const at=(x,y)=>inside(x,y)?grid[key(x,y)]:null
+  for(const p of [...pieces].sort(order)){
+   if(defs[p.id].type!=='sense')continue
+   const [x,y]=cells(p)[1],[dx,dy]=dirs[p.r],a=at(x+dx,y+dy)
+   const valid=a&&defs[a.id].type==='act'
+   ports.push({x,y,dx,dy,from:p.id,to:valid?a.id:null})
+   if(!valid)continue
+   const outs=[]
+   for(const [u,v] of cells(a))for(const [i,j] of dirs){
+    const out=at(u+i,v+j)
+    if(!out||defs[out.id].type!=='after'||outs.includes(out))continue
+    outs.push(out)
+    if(!joins.some(e=>e.to===a.id&&e.after===out.id))joins.push({x:u,y:v,dx:i,dy:j,to:a.id,after:out.id})
+   }
+   wires.push({from:p.id,to:a.id,then:outs.sort(order).map(q=>q.id)})
+  }
+  return {wires,ports,joins}
+ }
+ function preset(name){
+  const set={
+   balanced:[['danger',0,0],['flee',2,0],['counter',4,0],
+    ['crowd',1,1],['hungry',4,2,1],['eat',3,4],['mend',3,3],
+    ['enemy',1,4,2],['attack',0,3],['snack',1,2]],
+   assault:[['danger',0,0],['flee',2,0],['counter',4,0],
+    ['enemy',0,2],['attack',2,2],['escape',4,2],['snack',3,3],
+    ['hungry',0,4],['eat',2,4]],
+   survive:[['danger',0,0],['flee',2,0],['snack',4,0],
+    ['crowd',1,1],['hungry',0,3],['eat',2,3],['mend',4,3],
+    ['hurt',0,4],['rest',2,4]]
+  }
+  return (set[name]||[]).map(([id,x,y,r=0])=>({id,x,y,r}))
+ }
+ const replace=(pieces,p)=>[...pieces.filter(q=>q.id!==p.id),p]
+ function best(pieces,id,r=0,near=null){
+  let found=null,score=-Infinity
+  for(let turn=0;turn<4;turn++){
+   for(let y=0;y<size;y++)for(let x=0;x<size;x++){
+    const p={id,x,y,r:(r+turn)%4}
+    if(!fits(pieces,p))continue
+    const {wires,joins}=connect(replace(pieces,p))
+    const linked=wires.some(w=>w.from===id||w.to===id||w.then.includes(id))
+    const value=(linked?80:0)+wires.length*35+joins.length*5-turn*2-(near?Math.hypot(x-near.x,y-near.y):0)
+    if(value>score){found=p;score=value}
+   }
+  }
+  return found
+ }
+ // Rotate around the selected bounding box, allowing a one-cell wall kick.
+ function rotate(pieces,p){
+  const r=(p.r+1)%4
+  for(const [dx,dy] of [[0,0],[-1,0],[0,-1],[1,0],[0,1],[-1,1],[1,-1],[-1,-1],[1,1]]){
+   const next={id:p.id,x:p.x+dx,y:p.y+dy,r}
+   if(fits(pieces,next))return next
+  }
+  return null
+ }
+ function strip(rules){
+  return rules.map(({puzzle,...rest})=>rest)
+ }
+ function attach(d,rules,pieces,nodes){
+  const clean=strip(rules),plan=Tactics.identify(d,clean)
+  const safe=sanitize(pieces,nodes)
+  if(clean.length)clean[0].puzzle={v:1,plan,pieces:safe,wires:connect(safe).wires}
+  return clean
+ }
+ return {size,defs,dirs,shape,cells,inside,key,slots,fits,sanitize,connect,preset,replace,best,rotate,strip,attach}
+})()
+
+
+// Original 64-unit emblems. Paths are cached once and can be repeated in the
+// tray, on the board and in the HUD without fragment IDs or shared SVG defs.
+const PuzzleArt=(()=>{
+ const ink='#1a102b',cream='#fff9e6',ice='#afddfa',snow='#fff',red='#ff4556',ruby='#b61e53',
+       lemon='#ffed4b',gold='#ffac24',aqua='#56f6e2',teal='#07889f',plum='#59438c'
+ const p=(d,fill,stroke=0,color=ink)=>'<path fill="'+fill+'"'+(stroke?' stroke="'+color+'" stroke-width="'+stroke+'"':'')+' d="'+d+'"/>'
+ const edge=(d,w=4)=>p(d,'none',w)
+ const dot=(x,y,r,fill,w=0)=>'<circle cx="'+x+'" cy="'+y+'" r="'+r+'" fill="'+fill+'"'+(w?' stroke="'+ink+'" stroke-width="'+w+'"':'')+'/>'
+ const g=(transform,art)=>'<g transform="'+transform+'">'+art+'</g>'
+ const mirror=art=>art+g('translate(64 0) scale(-1 1)',art)
+ const gleam=(x,y,s)=>g('translate('+x+' '+y+') scale('+s+')',p('M0-8L2-2 7 0 2 2 0 8-2 2-7 0-2-2Z',snow,1.7))
+ const art={}
+ // Blue pieces — signals.
+ const helmet='M8 31Q9 9 32 9T56 31L58 40 46 54 32 60 18 54 6 40Z'
+ art.danger=p(helmet,snow)+p('M13 26L19 17 24 12 24 32 32 43 43 23 43 14 54 23 57 40 44 53 32 58 17 51 7 39Z',ice)+
+  edge(helmet)+p('M8 28L32 35 56 28 51 43 32 50 13 43Z',ink,3)+
+  mirror(p('M14 31L29 37 27 42Q16 42 14 31Z',red)+p('M17 33L27 37 26 39Z',lemon))+
+  p('M4 5L27 20 32 6 37 20 60 5 48 26 32 35 16 26Z',lemon,3.8)+
+  p('M13 15L32 27 51 15 45 24 32 32 19 24Z',gold)+
+  p('M22 50L32 43 42 50 32 58Z',red,3.3)
+ const siren=p('M0 24L2 9Q3 1 13 1T24 9L26 24Z',red,4)+p('M16 4Q22 8 22 21H6Z',ruby)+
+  p('M6 14L7 8Q8 5 14 5L11 12Z',snow)+p('M-2 21H28V27H-2Z',cream,3.5)
+ art.crowd=mirror(g('translate(5 15) rotate(-12 13 15) scale(.77)',siren))+
+  p('M18 30H46L57 41 55 52H9L7 41Z',ice,4)+
+  p('M21 32H43L48 41H16Z',plum,2.5)+p('M25 33H32L25 39H19Z',aqua)+
+  p('M6 41H58V53H54V58H43V54H21V58H10V53H6Z',ink,3)+
+  mirror(p('M8 44H21L24 50H10Z',lemon))+
+  p('M27 48H37V52H27Z',cream)+g('translate(19 7)',siren)+
+  mirror(p('M14 11L7 4 17 7Z',lemon,2.5))
+ const plate=dot(32,33,23,cream,4)+dot(32,33,16,ice,2.4)+p('M19 35Q21 18 39 21Q26 23 19 35Z',snow)
+ const spoon='M49 10C56 2 63 10 60 20Q58 28 53 29L54 53Q54 60 49 60T44 54L48 29Q40 22 49 10Z'
+ art.hungry=plate+
+  p('M5 9V24Q5 29 10 31L8 53Q8 59 13 59T18 53L15 31Q21 28 20 23V9Z',snow,3.6)+
+  edge('M10 8V20M15 8V20',2.8)+p('M7 23H18L14 28V53L11 55 12 29Z',ice)+
+  p(spoon,snow,3.6)+p('M57 13Q59 21 52 26L51 54 47 56 50 26Q57 20 57 13Z',ice)+
+  p('M28 34L32 29 30 35 35 34 31 40',gold,2.6)
+ const crack='M29 15C14-3 -5 18 9 36L26 55 29 40 21 34 31 26 26 22Z'
+ const other='M37 13C51-2 68 18 56 34L33 58 38 38 31 34 41 25 34 20Z'
+ art.hurt=p(crack,red)+p(other,red)+p('M5 22Q10 34 25 39L25 51 9 35ZM34 53L38 38Q54 35 59 20L57 32Z',ruby)+
+  edge(crack)+edge(other)+p('M10 20Q12 11 21 14L19 18 13 23ZM46 12L51 13 53 18 45 16Z',snow)
+ art.enemy=dot(32,32,24,cream,4)+dot(32,32,17,red,3)+
+  [0,90,180,270].map(a=>g('rotate('+a+' 32 32)',p('M29 3H35V21H29Z',ink,2))).join('')+
+  dot(32,32,7,lemon,2.8)+dot(30,30,2.6,snow)
+ const crest='M32 4L57 13 54 36Q49 53 32 60Q15 53 10 36L7 13Z'
+ art.shield=p(crest,aqua)+p('M9 15L32 7 55 15 32 20 14 26ZM27 20L16 31 17 37 34 20Z',cream)+
+  p('M32 10L51 17 48 37Q43 47 32 54Z',teal)+edge(crest,4.5)+
+  p('M32 17L44 30 32 46 20 30Z',lemon,3)+p('M32 22V40L24 30Z',snow)+gleam(53,11,1)
+ art.opening=p('M30 6L6 13 10 36Q15 49 27 56L20 38 28 31 20 24Z',ice,4)+
+  p('M38 9L58 14 55 32Q52 50 34 60L42 40 35 35 43 24 34 22Z',plum,4)+
+  p('M10 15L23 11 13 23ZM45 15L55 17 48 21Z',snow)+
+  p('M14 45L24 28 10 27 32 20 43 3 39 20 57 19 38 32 39 50 29 36Z',lemon,3)+
+  p('M26 27L37 15 31 26 41 24 31 32Z',snow)
+ const flame='M10 26L18 32Q13 16 31 3Q29 16 41 20L45 10Q56 16 53 32L59 26Q65 55 33 60Q3 58 5 35Z'
+ art.rage=p(flame,red,4)+p('M13 40L23 43Q20 31 31 18Q33 28 42 32L48 26 47 39 56 35Q54 53 33 57Q16 55 13 40Z',gold)+
+  p('M22 46L32 30 38 41 45 37Q48 50 32 56Q24 54 22 46Z',lemon)+
+  mirror(p('M13 34L30 40 28 46Q17 47 13 34Z',ink,2)+p('M20 39L27 41 26 43Z',snow))+
+  edge('M27 52L32 49 37 52',3)
+
+ // Gold pieces — immediate actions.
+ const sneaker='M16 19L26 14Q29 24 37 23L41 16 49 35Q61 37 60 46L57 51H9L6 44Z'
+ art.flee=g('rotate(13 32 32)',p(sneaker,red)+p('M8 44L16 24 20 25 16 36 27 35 22 43ZM25 43L46 32 49 36 44 44Z',ruby)+
+  p('M9 40L37 41Q41 34 49 35Q58 36 60 46L57 51H9L6 44Z',cream,3)+
+  p('M8 45H58L55 49H10Z',ice)+edge(sneaker,4)+
+  p('M20 30L34 28 29 33 37 32 19 41 25 34 18 35Z',lemon,2.3)+
+  edge('M36 27L42 25M39 32L45 30',2.5))+
+  p('M3 10L17 13 6 16ZM3 20H12L6 25Z',cream,2.2)
+ const fist='M14 37L7 30Q3 25 8 19L21 8Q26 4 31 10Q37 2 43 11Q52 7 54 18Q61 20 58 29L54 42 42 51 18 51Z'
+ art.attack=g('rotate(-11 32 32)',p(fist,red)+p('M9 28L25 18 29 25 53 20 58 26 52 40 41 51H15Z',ruby)+
+  p('M11 20L23 10 28 12 15 23ZM33 11L38 9 41 13 34 16ZM46 14L49 13 52 17 47 19Z',snow)+
+  edge(fist,4.3)+edge('M30 10L34 22M43 11L45 22M54 18L53 25M24 26L30 32 53 31',3.1)+
+  p('M14 44L8 38Q4 31 10 26L19 20Q24 18 29 22L36 27Q39 34 29 36L22 32 24 42Z',red,3.5)+
+  p('M11 30L20 23 25 25 14 33Z',cream)+
+  p('M13 41L48 44 45 58H12Z',lemon,3.8)+p('M17 50L44 48 43 55H16Z',gold)+p('M24 46L35 48 31 55 22 53Z',ink))
+ const bone='M16 54Q14 62 7 58Q2 55 6 49Q0 42 8 39L15 41 43 14Q40 5 47 4Q51 3 53 8Q61 5 61 13Q61 19 52 19Z'
+ const chop='M14 28Q19 14 32 10Q45 7 54 24Q61 40 38 52Q26 59 15 44Q9 37 14 28Z'
+ art.eat=p(bone,cream,3.7)+p(chop,'#e55a36')+
+  p('M16 30Q26 35 41 19L52 23Q61 41 35 52Q23 56 15 42Z','#9a2942')+
+  p('M15 28Q29 19 40 22Q47 26 47 45L36 53 24 52 14 43Z',gold)+edge(chop,4)+
+  p('M20 27Q27 19 36 19Q42 18 49 25L46 19Q31 4 20 27Z',cream)+
+  p('M16 28C21 21 43 39 36 50C27 61 7 37 16 28Z',red,3)+
+  p('M21 32Q30 31 33 45L29 46Q27 38 20 37Z',cream)+gleam(10,14,1)
+ const pillow='M6 23Q1 12 15 16Q32 10 47 16Q61 10 58 24Q55 32 58 43Q63 57 48 51Q31 56 16 51Q1 57 6 43Q10 33 6 23Z'
+ art.rest=g('rotate(-9 32 32)',p(pillow,snow)+p('M8 45Q26 51 44 44L47 39Q55 34 57 21L55 34 59 49 48 50 28 53 17 50 7 52Z',ice)+
+  edge(pillow,4)+mirror(edge('M15 29Q20 39 26 29',3.4))+dot(32,38,3.5,plum,2.2)+
+  mirror(p('M13 35L21 37 15 40 12 39Z','#ff8d9f')))+
+  p('M54 5Q44 17 59 19Q54 30 44 21Q35 9 54 5Z',lemon,3)
+
+ // Violet pieces — follow-ups.
+ art.counter=p('M4 33L17 30 12 15 30 21 37 6 42 23 60 21 49 35 58 47 42 45 38 59 26 49 11 55 15 40Z',red,3.5)+
+  [0,1,2].map(i=>g('translate('+(i*11)+' '+(i===1?-4:i*3)+')',
+   p('M5 53Q12 21 39 10Q17 28 13 50Z',cream,3.3)+p('M9 49L15 34 12 48Z',aqua))).join('')
+ const rice='M6 39L22 12Q32 0 42 11L58 38Q66 54 47 56H16Q0 55 6 39Z'
+ art.snack=p(rice,snow)+p('M7 48Q40 53 49 27L58 40Q63 54 45 55H16Z',ice)+
+  p('M20 56V36Q32 33 44 36V56Z','#20666a',3.3)+p('M23 46L38 37H41V53H23Z',ink)+
+  dot(32,23,7.5,red,2.7)+dot(30,21,2.4,cream)+edge(rice,4.5)+
+  p('M14 36L17 31 19 33 16 37ZM46 30L49 35 47 36 44 31Z','#8674b9')+gleam(53,11,1)
+ const kit='M5 24Q5 17 12 17H52Q59 17 59 24V48Q59 55 52 55H12Q5 55 5 48Z'
+ art.mend=g('rotate(-8 32 32)',p('M19 19V12Q19 6 25 6H39Q45 6 45 12V19H38V13H26V19Z',cream,3.8)+
+  p(kit,red)+p('M7 40L58 31V50L53 54H11L6 49Z',ruby)+p('M10 25L13 21H39L15 25Z',cream)+
+  edge(kit,4.2)+p('M26 23H38V30H46V42H38V50H26V42H18V30H26Z',cream,3))+
+  gleam(54,11,.93)
+ const wing='M7 45Q12 26 27 23L58 5Q61 17 49 26L58 23Q57 35 43 39L50 39Q45 50 28 50L14 58Z'
+ art.escape=p(wing,snow)+p('M9 46Q18 27 30 28L51 15 31 34 50 30 32 41 43 42 14 57Z',ice)+
+  edge(wing,4)+edge('M49 26L35 31M43 39L32 41',3)+
+  p('M4 42L17 51 13 59 4 54Z',gold,3.4)+p('M12 35L7 26 17 27 24 18 26 28 36 32 24 37 23 48Z',lemon,3.1)+
+  p('M14 33L12 30 19 30 23 25 21 32Z',snow)
+ const icons=new Map(Object.entries(art).map(([id,body])=>[id,
+  '<svg class="puzzleGlyph" viewBox="0 0 64 64" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" stroke-linejoin="round" stroke-linecap="round">'+body+'</svg>'
+ ]))
+ return id=>icons.get(id)||''
 })()
 
 // The club's articulated mascot. Local forward is -X. One unit is roughly a head radius.
@@ -69493,11 +69836,12 @@ function geneStats(g){
 }
 function guide(){
  const ids=Object.keys(Sim.genes),skills=ids.filter(id=>Sim.genes[id].type!=='mutation'),weapons=ids.filter(id=>Sim.genes[id].type==='mutation')
- const intro='<div class="how"><b>社团活动指南</b><p>捏好三阶形态，给二阶和三阶各挑一种天赋。点「选择战术」起名登记。第一局试试「稳扎稳打」，怪兽会自己觅食和战斗。'+(matchMedia('(pointer:coarse)').matches?'单指拖动旋转镜头，双指捏合缩放。点「换战术」暂停调整。':'按 B 暂停换战术，按空格暂停观察。')+'</p>'+
+ const intro='<div class="how"><b>社团活动指南</b><p>捏好三阶形态，给二阶和三阶各挑一种天赋。点「战术拼图」起名登记。第一局选「稳扎稳打」，点「投放东京」，怪兽会自己觅食和战斗。'+(matchMedia('(pointer:coarse)').matches?'单指拖动旋转镜头，双指捏合缩放。点「换战术」暂停调整。':'按 B 暂停换战术，按空格暂停观察。')+'</p>'+
+  '<p>让蓝片的箭头指向黄块，再把紫片贴在黄块边上，就能拼出「蓄力 → 闪避 → 追击」。点「蓄力」演练一次。想微调规则，打开「基础战术」。战斗中换战术只对本局生效。</p>'+
   '<div class="guidePath">'+['蒙面骑士','超级机器人','光之巨人'].map((name,i)=>'<div><b>LV.'+num2(bossLevels[i])+'</b><strong>'+name+'</strong><small>击破 → '+['二阶觉醒','三阶觉醒','城市级巨兽'][i]+'</small></div>').join('')+'</div>'+
   '<p>进食、击退追兵、破坏建筑、驱散行人和击毁车辆都能获得 DNA。每次升级从三个 DNA 因子中选一个。技能立即生效，武装需要安装。各关随机出现一名首领，击败后才能进化。</p>'+
   '<p>标有「扫街」的武装会自动攻击建筑、行人和车辆，命中可获得 DNA。扫街间隔和战斗冷却分开计算，遇到追兵优先迎战。点形态栏查看各类目标贡献的 DNA。</p>'+
-  '<p>三套方案默认都会避招。首领蓄力时，怪兽连续逃跑 0.3 秒，整招减伤 20%。首领露出破绽时，反击伤害变为 1.65 倍。血条旁的红色标记是实际扣血，蓝字是护盾吸收量。</p><p>战术手册里可以换整套方案，也能单独调整首领、追兵、补给或休整。想改变行动顺序，在「高级规则」里拖动编号。战斗中换战术只对本局生效。</p></div>'
+  '<p>三套成品都会避招。首领蓄力时，怪兽连续逃跑 0.3 秒，整招减伤 20%。首领露出破绽时，反击伤害变为 1.65 倍。血条旁的红色标记是实际扣血，蓝字是护盾吸收量。</p></div>'
  function section(key,name,list){
   return '<section id="guide-'+key+'"><h3>'+name+' <span>'+list.filter(id=>unlocked.includes(id)).length+' / '+list.length+' 已获得</span></h3><div class="codex">'+list.map((id,i)=>{
    const g=Sim.genes[id]
@@ -69984,7 +70328,7 @@ function studioUI(){
  '<div class="nametag"><i>NAME</i><input id="name" maxlength="10" aria-label="怪兽名称" value="'+esc(d.name)+'">'+btn('templates','模板库 · '+Species.all.length,'black')+'</div>'+
  '<div class="tools">'+[['motion','next','动作'],['shape','paw','塑形'],['limb','bone','四肢'],['parts','eye','器官'],['paint','brush','上色'],['face','smile','捏脸']].map(([k,i,l])=>btn('tab:'+k,ic(i)+l,tab===k?'yellow':'white')).join('')+'</div>'+
  Chain.row()+'<div id="nodes"></div><div id="props" class="paper touch scroll" data-tab="'+tab+'"></div><div id="stats"></div>'+
- '<div class="foot"><div id="undo">'+btn('undo',ic('undo'),'white','撤销')+btn('redo',ic('undo'),'white redo','重做')+'</div><div class="footmid">'+btn('donor','部件库','purple')+btn('tryWalk',walk?'停下':Flight06.kind(d)==='ground'?'试走':'试飞',walk?'yellow':'white')+btn('resetCam','复位','white','重置镜头')+btn('keep',ic('cam')+'留档','black')+'</div>'+btn('program','选择战术 '+ic('next'),'yellow big')+'</div>'
+ '<div class="foot"><div id="undo">'+btn('undo',ic('undo'),'white','撤销')+btn('redo',ic('undo'),'white redo','重做')+'</div><div class="footmid">'+btn('donor','部件库','purple')+btn('tryWalk',walk?'停下':Flight06.kind(d)==='ground'?'试走':'试飞',walk?'yellow':'white')+btn('resetCam','复位','white','重置镜头')+btn('keep',ic('cam')+'留档','black')+'</div>'+btn('program','战术拼图 '+ic('next'),'yellow big')+'</div>'
  $('#name').onfocus=()=>checkpoint();$('#name').onchange=e=>{d.name=e.target.value.trim()||'无名兽';e.target.value=d.name;remember();stats()}
  panel();stats()
  if(scrollTop&&smallBench.matches)$('#props').scrollTop=scrollTop
@@ -72240,19 +72584,23 @@ function program(){
   const forms=Chain.forms(d)
   practice=Sim.create(forms[0],rules,1,true,forms,Research.get())
  }else practice=s
- draft=copy(practice.rules);keptScroll=0;advancedMode=false;drillMode='live';undoDrafts=[]
+ draft=Puzzle.strip(practice.rules);keptScroll=0;advancedMode=false;drillMode='live';undoDrafts=[]
+ PuzzleDesk.open()
+}
+function baseBook(){
+ advancedMode=false;drillMode='live'
  showLayer('brain',
-  '<div class="brainPane paper"><header class="row"><h2>战术手册<i>TACTICS</i></h2>'+
-  btn('advanced','高级规则 '+ic('next'),'openRules black')+btn('cancelBrain','×','close','放弃修改并关闭')+'</header>'+
+  '<div class="brainPane paper"><header class="row"><h2>基础战术<i>TACTICS</i></h2>'+
+  btn('advanced','高级规则 '+ic('next'),'openRules black')+btn('showPuzzle','×','close','返回战术拼图')+'</header>'+
   '<div id="planBook" class="scroll"><div class="planChoices" role="group" aria-label="战术方案">'+Object.keys(planArt).map(planButton).join('')+'</div>'+
   '<div class="planStrip"><b id="planLabel"></b><span></span><small>按情况调整</small></div><div id="planRows"></div></div>'+
   '<div class="brainInfo">从上往下，执行第一条能做到的规则。拖动编号排序。</div><div id="suggest"></div><div class="scroll" id="tape"></div>'+
   '<div class="row brainButtons">'+btn('undoTactic',ic('undo')+'撤销','white','撤销上一步')+
   btn('moreRule','＋ 添加规则','purple')+btn('defaults','恢复默认','white')+
-  btn('apply',mode==='edit'?'投放东京 '+ic('next'):'本局采用 '+ic('next'),'yellow')+'</div></div>'+
+  btn('showPuzzle','回到拼图 '+ic('next'),'yellow')+'</div></div>'+
   '<aside class="readout"><b id="previewLabel"></b><p id="explain" aria-live="polite"></p><div id="senses"></div>'+
   '<div id="drills" role="group" aria-label="切换演练场景">'+Object.entries({live:mode==='edit'?'开局':'现场',pack:'被围',windup:'蓄力',hungry:'饥饿',wound:'受伤'}).map(([k,v])=>btn('drill:'+k,v)).join('')+'</div></aside>'+
-  (mode==='edit'?'<div class="adjust">'+btn('saveBrain','保存并回到手工桌','black')+'</div>':''),'brainMode')
+  '<div class="adjust">'+btn('baseOnly','只用基础战术','black','清空拼图并保留基础战术')+'</div>','brainMode')
  renderBook()
 }
 function syncUndo(){
@@ -72439,11 +72787,16 @@ function moveRule(i,j){
  $('#tape').children[j]?.scrollIntoView({block:'nearest'})
 }
 function saveProgram(start){
+ const finalRules=PuzzleDesk.rules()
  if(mode==='edit'){
-  rules=copy(draft);remember();closeLayer();if(start)launch()
+  rules=copy(finalRules);remember();closeLayer();if(start)launch()
   else toast('已保存开局战术')
  }else{
-  s.rules=copy(draft);battlePlan=Tactics.identify(s.d,s.rules);s.think=0;s.index=pre.index;s.action=pre.action;s.target=pre.target;s.direction=null;closeLayer();updateHud()
+  s.rules=copy(finalRules);battlePlan=Tactics.identify(s.d,s.rules)
+  Sim.resetCircuit(s)
+  const live=Sim.preview(s)
+  s.index=live.index;s.action=live.action;s.target=live.target;s.circuit=live.circuit
+  closeLayer();updateHud()
  }
 }
 function putRule(r,first){
@@ -72456,7 +72809,7 @@ function putRule(r,first){
  $('#tape').children[pos]?.scrollIntoView({block:'nearest'})
 }
 Object.assign(actions,{
- program:()=>program(),cancelBrain:()=>{closeLayer();if(s)updateHud()},
+ program:()=>program(),showPuzzle:()=>PuzzleDesk.show(),baseOnly:()=>PuzzleDesk.baseOnly(),cancelBrain:()=>{closeLayer();if(s)updateHud()},
  plan:id=>useDraft(Tactics.compile(practice.d,Tactics.plans(practice.d)[id])),
  tune:(k,v)=>{
   const config=Tactics.decode(practice.d,draft)
@@ -72532,6 +72885,355 @@ function completeDNA(id,p,changes){
  lastFrame=performance.now()
 }
 Object.assign(actions,{pickGene,confirmGene})
+
+// Arrange event, action and follow-up pieces without ever mutating a running sim.
+const PuzzleDesk=(()=>{
+ const {defs,cells,dirs,slots,key,inside,connect}=Puzzle
+ const lanes={sense:'感知',act:'行动',after:'追招'}
+ const scenarios={live:'现场',windup:'蓄力',pack:'被围',hungry:'饥饿',wound:'重伤'}
+ const colors={sense:'#66d6ff',act:'#ffe335',after:'#c39cff'}
+ let pieces,selected,turn,history,scene,baseBefore,grab,hot,notice,noticeTimer
+ const find=id=>pieces.find(p=>p.id===id)
+ const nodes=()=>practice.meta.nodes||0
+ const rules=()=>Puzzle.attach(practice.d,draft,pieces,nodes())
+ const state=()=>({pieces:copy(pieces),rules:copy(draft)})
+ const mount=()=>$('#puzzleDesk')
+ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
+ const byId=(a,b)=>a.id.localeCompare(b.id)
+ const one=(a)=>$('[data-do="'+a+'"]')
+ const symbol=t=>'<span class="pjChip '+defs[t].type+'">'+PuzzleArt(t)+defs[t].name+'</span>'
+ const line=(w,next)=>symbol(w.from)+'<i>→</i>'+symbol(w.to)+(next?'<i>→</i>'+symbol(next):'')
+ function open(){
+  const saved=practice.rules[0]?.puzzle
+  const plan=Tactics.identify(practice.d,draft)
+  pieces=saved?.v===1?Puzzle.sanitize(saved.pieces,nodes()):mode==='edit'?Puzzle.preset(plan):[]
+  history=[];baseBefore=null;grab=null;hot=null;notice=''
+  selected=pieces[0]?.id||'danger';turn=find(selected)?.r||0
+  scene=mode==='edit'&&pieces.length?'windup':'live'
+  show()
+ }
+ function push(previous){
+  history.push(previous);if(history.length>40)history.shift()
+ }
+ function flash(message){
+  clearTimeout(noticeTimer);notice=message
+  const el=$('#pjNote')
+  if(el){el.textContent=message;el.classList.add('message')}
+  noticeTimer=setTimeout(()=>{notice='';if(mount())note()},2300)
+ }
+ function note(){
+  const el=$('#pjNote'),pending=selected&&!find(selected)
+  el.classList.toggle('message',!!notice)
+  el.textContent=notice||(pending?'点空格放置，或点「装入」自动找位置。':'蓝片箭头指向黄片，紫片贴黄边。')
+ }
+ function change(next,nextRules=draft,chosen=selected,msg=''){
+  if(same(next,pieces)&&same(nextRules,draft)){if(msg)flash(msg);return}
+  const before=connect(pieces).wires
+  push(state());pieces=next;draft=nextRules
+  const after=connect(pieces).wires
+  const link=after.find(w=>!before.some(old=>same(old,w)))
+  hot=link||null
+  selected=chosen;turn=find(selected)?.r||0
+  sound(link?'choose':'tap')
+  showState()
+  if(msg)flash(msg)
+  else if(link)flash('已接通　'+[link.from,link.to,...link.then.slice(0,1)].map(id=>defs[id].name).join(' → '))
+  else if(after.length<before.length)flash('有连线断开，未接通时使用基础战术。')
+ }
+ function base(){
+  baseBefore=state();undoDrafts=[];keptScroll=0;baseBook()
+ }
+ function baseOnly(){
+  pieces=[];show()
+ }
+ function show(){
+  if(baseBefore){
+   if(!same(baseBefore,state()))push(baseBefore)
+   baseBefore=null
+  }
+  if(!find(selected)&&pieces.length)selected=pieces[0].id
+  turn=find(selected)?.r||0
+  const plans=Object.keys(planArt).map(k=>btn('pjPlan:'+k,
+   '<svg viewBox="0 0 64 64" aria-hidden="true" stroke="#171221" stroke-width="4" stroke-linejoin="round">'+planArt[k]+'</svg>'+planTitles[k])).join('')
+  const drills=Object.entries(scenarios).map(([k,v])=>btn('pjDrill:'+k,k==='live'&&mode==='edit'?'开局':v)).join('')
+  const tray=Object.entries(lanes).map(([k,v],i)=>{
+   const items=Object.values(defs).filter(x=>x.type===k)
+   return '<section class="pjLane '+k+'"><h3><b>0'+(i+1)+'</b>'+v+'<small>'+['什么时候','怎么做','然后呢'][i]+'</small></h3><div>'+
+    items.map(f=>'<button type="button" data-piece="'+f.id+'" title="'+f.name+' · '+f.tip+'">'+PuzzleArt(f.id)+'<span>'+f.name+'</span></button>').join('')+'</div></section>'
+  }).join('')
+  showLayer('brain','<div id="puzzleDesk" class="paper">'+
+   '<header class="pjHead"><h2>战术拼图<i>TACTICS</i></h2><nav aria-label="使用成品拼图">'+plans+'</nav>'+
+   '<div>'+btn('pjBase',ic('gear')+'基础战术','black')+btn('cancelBrain','×','close','放弃修改并关闭')+'</div></header>'+
+   '<div class="pjWorkspace"><div id="pjTray">'+tray+'</div>'+
+   '<div class="pjCenter"><div class="pjCount"><b id="pjConnections"></b><span id="pjUsed"></span></div>'+
+   '<div class="pjMat"><svg id="pjBoard" viewBox="0 0 500 500" role="group" aria-label="五乘五战术拼图板"></svg></div>'+
+   '<div id="pjNote" role="status"></div></div>'+
+   '<div class="pjSide"><section class="pjInspector"><div id="pjPieceInfo"></div>'+
+   '<div class="pjTools">'+btn('pjRotate','<svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 4V0l5 7-8 2 1-2A7 7 0 1 0 19 14L23 14A11 11 0 1 1 19 4Z"/></svg>旋转','white')+
+   btn('pjAdd','＋ 装入','yellow')+btn('pjRemove','取下','white')+'</div></section>'+
+   '<section class="pjLab"><h3>战术演练 <i>TEST</i></h3><div id="pjScenarios">'+drills+'</div>'+
+   '<div id="pjResult" aria-live="polite"></div></section>'+
+   '<section class="pjLedger"><h3>已接通</h3><div id="pjWires" class="scroll"></div></section></div></div>'+
+   '<footer class="pjFoot"><div>'+btn('pjUndo',ic('undo')+'撤销','white')+btn('pjClear','清空','white')+'</div>'+
+   (mode==='edit'?btn('saveBrain','保存回桌','black','保存并回到手工桌'):'<span>调整只在本局生效</span>')+
+   btn('apply',(mode==='edit'?'投放东京':'本局采用')+ic('next'),'yellow')+'</footer></div>','circuitMode')
+  const root=mount()
+  root.addEventListener('pointerdown',begin)
+  root.addEventListener('pointermove',move)
+  root.addEventListener('pointerup',end)
+  root.addEventListener('pointercancel',end)
+  root.addEventListener('lostpointercapture',end)
+  root.addEventListener('contextmenu',e=>{if(e.target.closest('[data-piece],#pjBoard'))e.preventDefault()})
+  root.addEventListener('keydown',keyboard)
+  root.addEventListener('click',e=>{
+   const b=e.target.closest('[data-piece]')
+   if(!e.detail&&b)select(b.dataset.piece)
+  })
+  showState()
+ }
+ function drill(){
+  if(scene==='live')return practice
+  const b=scene==='windup',low=scene==='hungry',hurt=scene==='wound'
+  const unit={kind:b?'boss':'car',x:practice.x+5,z:practice.z,hp:100}
+  const boss=b?{...unit,boss:true,name:'首领',phase:'windup'}:null
+  const enemies=b?[boss]:hurt?[]:low?[unit]:[unit,{...unit,z:unit.z-3},{...unit,z:unit.z+3}]
+  return {...practice,boss,enemies,hp:hurt?38:100,energy:low?16:60,shield:0,target:null,circuit:null,circuitFlow:null}
+ }
+ function showState(){
+  if(!mount())return
+  const graph=connect(pieces),plan=Tactics.identify(practice.d,draft)
+  const active=Object.keys(planArt).find(k=>k===plan&&same([...pieces].sort(byId),Puzzle.preset(k).sort(byId)))
+  for(const k of Object.keys(planArt))one('pjPlan:'+k).setAttribute('aria-pressed',String(active===k))
+  for(const k of Object.keys(scenarios))one('pjDrill:'+k).setAttribute('aria-pressed',String(scene===k))
+  one('pjUndo').disabled=!history.length;one('pjClear').disabled=!pieces.length
+  const total=pieces.reduce((n,p)=>n+defs[p.id].cells.length,0)
+  $('#pjConnections').textContent=graph.wires.length+' 条接通'
+  $('#pjUsed').textContent='已用 '+total+' / 25 格'
+  const packet=rules()
+  pre=Sim.preview(practice,packet)
+  const sim=drill(),result=sim===practice?pre:Sim.preview(sim,packet),c=result.circuit
+  const follow=c&&(c.next||Sim.followUp(sim,c))
+  const encoded=c?line(c,follow):'<b>'+planTitles[plan]+' · '+Sim.actions[result.action]+'</b>'
+  const detail=c?(follow?defs[follow].tip:defs[c.from].tip):'当前由基础战术接管'
+  $('#pjResult').innerHTML='<div class="pjChain">'+encoded+'</div><p>'+detail+'</p>'
+  $('#pjWires').innerHTML=graph.wires.map((w,i)=>btn('pjFocus:'+w.from,'<i>'+num2(i+1)+'</i>'+[w.from,w.to].map(k=>'<b class="'+defs[k].type+'">'+defs[k].name+'</b>').join(' → ')+(w.then.length?' → <b class="after">'+w.then.map(k=>defs[k].name).join(' / ')+'</b>':''),w.from===c?.from?'running':'')).join('')||'<p>选一枚蓝片，把箭头指向黄色行动。</p>'
+  renderInfo(graph)
+  board(graph,c,follow)
+  hot=null
+ }
+ function renderInfo(graph){
+  const on=find(selected),f=defs[selected],locked=f.level>nodes()
+  const linked=graph.wires.filter(w=>[w.from,w.to,...w.then].includes(selected))
+  const status=locked?'研究所解锁':on?(linked.length?'已接通':'待连接'):'未装入'
+  const hint=locked?'在社团研究所将「战术进阶」升至 '+f.level+' 级。':f.tip
+  $('#pjPieceInfo').innerHTML='<div class="pjMini '+f.type+'">'+mini(f,turn)+'</div><div><h3>'+f.name+'<small>'+status+'</small></h3><p>'+hint+'</p></div>'
+  for(const b of $('#pjTray').querySelectorAll('button')){
+   const id=b.dataset.piece,def=defs[id]
+   b.setAttribute('aria-pressed',String(id===selected))
+   b.classList.toggle('placed',!!find(id));b.classList.toggle('locked',def.level>nodes())
+   b.setAttribute('aria-label',def.name+(def.level>nodes()?'，战术进阶 '+def.level+' 级解锁':find(id)?'，已上板':'，待装入'))
+  }
+  one('pjRotate').disabled=locked||f.type==='after'
+  one('pjAdd').hidden=!!on;one('pjAdd').disabled=locked
+  one('pjRemove').hidden=!on
+  note()
+ }
+ function mini(f,r){
+  const shape=Puzzle.shape(f.id,r)
+  const w=1+Math.max(...shape.map(c=>c[0])),h=1+Math.max(...shape.map(c=>c[1]))
+  return '<svg viewBox="0 0 '+w*50+' '+h*50+'" aria-hidden="true">'+shape.map(([x,y])=>'<rect x="'+(x*50+2)+'" y="'+(y*50+2)+'" width="46" height="46" fill="'+colors[f.type]+'" stroke="#1a1227" stroke-width="3" rx="6"/>').join('')+glyph(f.id,shape[0][0]*50+25,shape[0][1]*50+25,42)+(f.type==='sense'?'<path transform="translate('+(shape[1][0]*50+25)+' '+(shape[1][1]*50+25)+') rotate('+90*r+')" d="M-13 -5H0V-13L15 0 0 13V5H-13Z" fill="#151123"/>':'')+'</svg>'
+ }
+ // Trace the outer edges only, so even a rotated L is one die-cut piece.
+ function outline(c,margin){
+  const has=(x,y)=>c.some(([a,b])=>x===a&&y===b)
+  const edges=[]
+  for(const [x,y] of c){
+   if(!has(x,y-1))edges.push([x,y,1,0])
+   if(!has(x+1,y))edges.push([x+1,y,0,1])
+   if(!has(x,y+1))edges.push([x+1,y+1,-1,0])
+   if(!has(x-1,y))edges.push([x,y+1,0,-1])
+  }
+  let e=edges[0],path=''
+  for(let n=0;n<edges.length;n++){
+   const [x,y,a,b]=e
+   const [,,u,v]=edges.find(([i,j,p,q])=>i+p===x&&j+q===y)
+   if(a!==u||b!==v){
+    const X=x*100-(b+v)*margin,Y=y*100+(a+u)*margin,rad=11
+    path+=(path?'L':'M')+(X-u*rad)+' '+(Y-v*rad)+'Q'+X+' '+Y+' '+(X+a*rad)+' '+(Y+b*rad)
+   }
+   e=edges.find(([i,j])=>i===x+a&&j===y+b)
+  }
+  return path+'Z'
+ }
+ function glyph(id,x,y,size){
+  return PuzzleArt(id).replace('<svg ','<svg x="'+(x-size/2)+'" y="'+(y-size/2)+'" width="'+size+'" height="'+size+'" ')
+ }
+ function pieceShape(p,lit,ghost=false){
+  const {id}=p,f=defs[id],c=cells(p),[a,b]=c
+  const x=a[0]*100+50,y=a[1]*100+48,single=!b
+  const path=outline(c,5)
+  const bg='<path d="'+path+'" fill="#161128" transform="translate(0 4)" stroke="#161128" stroke-width="5"/>'+
+   '<path d="'+path+'" fill="'+colors[f.type]+'" stroke="#161128" stroke-width="5"/>'+
+   '<path d="'+path+'" fill="url(#pjDots)"/><path d="'+outline(c,11)+'" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="3"/>'
+  let content=glyph(id,x,y-(single?13:0),single?58:77)
+  const [tx,ty]=b||a
+  const labelX=tx*100+50,labelY=ty*100+(single?80:57)
+  content+='<text x="'+labelX+'" y="'+labelY+'" font-size="'+(single?23:30)+'" fill="#171128" font-weight="1000" text-anchor="middle" stroke="#171128" stroke-width="1">'+f.name+'</text>'
+  if(c.length===3){
+   const [i,j]=c[2]
+   content+='<path transform="translate('+(i*100+50)+' '+(j*100+50)+')" fill="#ba6500" opacity=".42" d="M-32 -14H-20L-7 0 -20 14H-32L-19 0ZM-12 -14H0L13 0 0 14H-12L1 0ZM8 -14H20L33 0 20 14H8L21 0Z"/>'
+  }
+  const flash=hot&&[hot.from,hot.to,...hot.then].includes(id)
+  const active=lit.includes(id)
+  const ring=selected===id||active?'<path class="'+(active?'pulseWire':'')+'" d="'+outline(c,9)+'" fill="none" stroke="'+(selected===id?'#fa3057':'#fff')+'" stroke-width="5" stroke-linejoin="round"/>':''
+  const cls='pjShape '+f.type+(active?' lit':'')+(flash?' snapped':'')
+  return '<g class="'+cls+'" '+(ghost?'':'data-piece="'+id+'" role="button" tabindex="0" aria-label="'+f.name+'，第 '+(p.y+1)+' 行第 '+(p.x+1)+' 列"')+'>'+bg+ring+content+'</g>'
+ }
+ function board(graph,wire,follow){
+  const lit=wire?[wire.from,wire.to,follow]:[]
+  const svg=$('#pjBoard')
+  let body='<defs><pattern id="pjDots" width="10" height="10" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="1.7" fill="#18132a" opacity=".14"/></pattern></defs>'
+  const pending=!find(selected)&&defs[selected].level<=nodes()
+  for(let y=0;y<5;y++)for(let x=0;x<5;x++){
+   const fit=pending&&Puzzle.fits(pieces,{id:selected,x,y,r:turn})
+   body+='<g transform="translate('+x*100+' '+y*100+')"><rect x="3" y="3" width="94" height="94" rx="9" fill="'+(fit?'#345b63':'#3b3451')+'" stroke="'+(fit?'#86ffe0':'#62587c')+'" stroke-width="2"/><path d="M38 50H62M50 38V62" stroke="'+(fit?'#95fbdf':'#776c91')+'" stroke-linecap="round" stroke-width="5"/></g>'
+  }
+  for(const p of pieces)body+=pieceShape(p,lit)
+  const pos=(q,offset)=>'translate('+(q.x*100+50+q.dx*offset)+' '+(q.y*100+50+q.dy*offset)+')'
+  for(const p of graph.ports){
+   const on=wire?.from===p.from
+   body+='<g class="pjPort" transform="'+pos(p,48)+' rotate('+dirs.findIndex(d=>d[0]===p.dx&&d[1]===p.dy)*90+')">'+
+    '<path d="M-15 -16H0L18 0 0 16H-15L0 0Z" fill="'+(p.to?on?'#67ffbd':'white':'#ff4d74')+'" stroke="#191226" stroke-width="5" stroke-linejoin="round"/></g>'
+  }
+  for(const j of graph.joins){
+   const active=j.after===follow&&j.to===wire?.to
+   body+='<g class="pjPort" transform="'+pos(j,50)+'"><path d="M0 -13L13 0 0 13 -13 0Z" fill="'+(active?'#72ffcc':'white')+'" stroke="#191226" stroke-width="4"/><circle r="4" fill="#7939df"/></g>'
+  }
+  svg.innerHTML=body+'<g id="pjGhost" pointer-events="none"></g>'
+ }
+ function select(id){
+  if(!defs[id])return
+  if(id!==selected)turn=find(id)?.r||0
+  selected=id;notice=''
+  if(defs[id].level>nodes())flash('在社团研究所解锁「战术进阶」'+defs[id].level+' 级。')
+  showState()
+ }
+ function locate(e){
+  const r=$('#pjBoard').getBoundingClientRect()
+  return [Math.floor(5*(e.clientX-r.left)/r.width),Math.floor(5*(e.clientY-r.top)/r.height)]
+ }
+ function begin(e){
+  if(grab||!e.isPrimary||e.button!==0)return
+  const tile=e.target.closest('[data-piece]'),onBoard=e.target.closest('#pjBoard')
+  if(!tile&&!onBoard)return
+  const [gx,gy]=locate(e)
+  const id=tile?.dataset.piece||(onBoard&&inside(gx,gy)?slots(pieces)[key(gx,gy)]?.id:null)
+  const p=id&&find(id)
+  grab={pid:e.pointerId,x:e.clientX,y:e.clientY,id,onBoard:!!onBoard,
+   r:p?.r??(id===selected?turn:0),dx:p&&onBoard?gx-p.x:0,dy:p&&onBoard?gy-p.y:0,moving:false}
+  mount().setPointerCapture(e.pointerId)
+ }
+ function target(e,g){
+  const [x,y]=locate(e)
+  if(!inside(x,y))return null
+  return {id:g.id,x:x-g.dx,y:y-g.dy,r:g.r}
+ }
+ function move(e){
+  const g=grab
+  if(!g||!g.id||g.pid!==e.pointerId||defs[g.id].level>nodes())return
+  if(!g.moving&&Math.hypot(e.clientX-g.x,e.clientY-g.y)<6)return
+  g.moving=true
+  const p=target(e,g),ghost=$('#pjGhost')
+  const placed=$('#pjBoard [data-piece="'+g.id+'"]')
+  if(placed)placed.style.opacity='.28'
+  if(p){
+   const ok=Puzzle.fits(pieces,p)
+   ghost.innerHTML=pieceShape(p,[],true)+'<path d="'+outline(cells(p),6)+'" stroke="'+(ok?'#55ffb9':'#ff2249')+'" fill="'+(ok?'#41fd9950':'#ff063a7a')+'" stroke-width="6"/>'
+   notice=ok?'松手放置':'这里放不下，试试旋转或换个位置。'
+  }else{
+   ghost.innerHTML=''
+   notice='拖到拼板上，松手放置。'
+  }
+  note()
+ }
+ function end(e){
+  const g=grab
+  if(!g||g.pid!==e.pointerId)return
+  grab=null;notice=''
+  if(e.type!=='pointerup'){showState();return}
+  if(g.moving){
+   const p=target(e,g)
+   if(p&&Puzzle.fits(pieces,p)){
+    if(same(find(g.id),p))select(g.id)
+    else change(Puzzle.replace(pieces,p),draft,g.id)
+   }else{
+    select(g.id)
+    flash(p?'拼片不能重叠或越界。':'已取消移动。')
+   }
+  }else if(g.id)select(g.id)
+  else{
+   const [x,y]=locate(e)
+   if(inside(x,y))place({id:selected,x,y,r:turn})
+  }
+ }
+ function place(p){
+  if(defs[p.id].level>nodes())return flash('请先解锁这块拼片。')
+  if(!Puzzle.fits(pieces,p))return flash('这里放不下，试试旋转或换个位置。')
+  if(!same(find(p.id),p))change(Puzzle.replace(pieces,p),draft,p.id)
+ }
+ function keyboard(e){
+  const b=e.target.closest('[data-piece]')
+  if(!b||grab||e.ctrlKey||e.metaKey||e.altKey)return
+  const id=b.dataset.piece,p=find(id),k=e.key
+  const step={ArrowUp:[0,-1],ArrowDown:[0,1],ArrowLeft:[-1,0],ArrowRight:[1,0]}[k]
+  if(!step&&!['r','R','Delete','Backspace','Enter',' '].includes(k))return
+  e.preventDefault()
+  if(e.repeat&&!step)return
+  if(id!==selected)select(id)
+  if(step&&p)place({...p,x:p.x+step[0],y:p.y+step[1]})
+  else if(k.toLowerCase()==='r')rotate()
+  else if(k==='Delete'||k==='Backspace')remove()
+  else if(!p&&!step)add()
+  const el=$('#pjBoard [data-piece="'+id+'"]')||$('#pjTray [data-piece="'+id+'"]')
+  el?.focus({preventScroll:true})
+ }
+ function rotate(){
+  const p=find(selected)
+  if(defs[selected].level>nodes()||defs[selected].type==='after')return
+  if(!p){turn=(turn+1)%4;showState();return}
+  const next=Puzzle.rotate(pieces,p)
+  if(next)place(next)
+  else flash('旋转空间不足，先移开相邻拼片。')
+ }
+ function remove(){
+  if(find(selected))change(pieces.filter(p=>p.id!==selected))
+ }
+ function add(){
+  if(find(selected)||defs[selected].level>nodes())return
+  const p=Puzzle.best(pieces,selected,turn)
+  if(p)place(p)
+  else flash('没有合适的空位。先取下一块拼片吧。')
+ }
+ function plan(k){
+  const config=Tactics.plans()[k]
+  if(!config)return
+  change(Puzzle.preset(k),Tactics.compile(practice.d,config),'danger','已换成「'+planTitles[k]+'」，可撤销。')
+ }
+ function undo(){
+  if(!history.length)return
+  const prior=history.pop();pieces=prior.pieces;draft=prior.rules
+  selected=pieces[0]?.id||'danger';turn=find(selected)?.r||0
+  showState();flash('已撤销上一步。')
+ }
+ Object.assign(actions,{
+  pjBase:base,pjAdd:add,pjRemove:remove,pjRotate:rotate,pjPlan:plan,pjUndo:undo,
+  pjClear:()=>change([],draft,'danger','拼图已清空，基础战术仍生效。'),
+  pjFocus:id=>{select(id);flash(defs[id].tip)},
+  pjDrill:id=>{scene=id;showState()}
+ })
+ return {open,show,rules,baseOnly}
+})()
+
 
 // Research purchases and loadouts are stored by Research. The panel only
 // holds the weapon being inspected and the current tab between clicks.
@@ -73836,7 +74538,7 @@ const Opening=(()=>{
      <div class="nmWheels" role="group" aria-label="点选名字" aria-live="polite">`+[0,1,2].map(i=>btn('namePick:'+i,'')).join('')+`</div>
      <div class="nmPlan"><label><input id="namingTogether" type="checkbox">三阶共用这个名字</label><span id="namingScope"></span></div>
      <div id="namingNote" role="status"></div>
-     <div class="nmButtons">`+btn('nameBack',ic('back')+'继续捏','black','返回手工桌 · Esc')+btn('nameConfirm','盖章登记'+ic('next'),'yellow','登记后选择战术 · Enter')+`</div>
+     <div class="nmButtons">`+btn('nameBack',ic('back')+'继续捏','black','返回手工桌 · Esc')+btn('nameConfirm','盖章登记'+ic('next'),'yellow','登记后打开战术拼图 · Enter')+`</div>
     </div>
    </article>`,'namingMode')
   plate.setAttribute('role','img')
@@ -74156,6 +74858,34 @@ function updateCityDNA(){
   tag.hidden=false
  }
 }
+// Retain the current pieces through HUD refreshes. Only a real transition
+// should light the next step, including at 4x speed.
+function showDecision(circuit,fallback){
+ const el=$('#decisionText')
+ if(!circuit){
+  if(el.hasAttribute('data-circuit')){
+   delete el.dataset.circuit
+   el.removeAttribute('aria-label')
+  }
+  if(el.textContent!==fallback)el.textContent=fallback
+  return
+ }
+ const {from,to,next}=circuit
+ const then=circuit.then.filter(id=>Puzzle.defs[id]?.type==='after')
+ const key=[from,to,...then,next||''].join(':')
+ if(el.dataset.circuit===key)return
+ el.dataset.circuit=key
+ const name=id=>Puzzle.defs[id].name
+ const fork=!next&&then.length>1
+ const branch='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h7l6-6h5m-11 6 6 6h5M17 3l3 3-3 3m0 6 3 3-3 3" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6"/></svg>'
+ const chip=(tone,id,active)=>'<span class="circuitPiece '+tone+(active?' activeStep':'')+'">'+
+  (id?PuzzleArt(id)+esc(name(id)):branch+'分支')+'</span>'
+ const arrow='<i aria-hidden="true"></i>'
+ el.innerHTML=chip('sense',from,false)+arrow+chip('act',to,!next)+
+  (next||then.length?arrow+chip('follow',fork?null:next||then[0],!!next):'')
+ el.setAttribute('aria-label',name(from)+'，'+(next?name(to)+'后正在'+name(next):
+  '正在'+name(to)+(then.length?'，可接'+then.map(name).join('或'):'')))
+}
 function updateHud(){
  if(!s||!$('#status'))return
  const fill=(n,amt,label)=>{$('#'+n).style.width=clamp(amt,0,100)+'%';$('#'+n+'Val').textContent=label}
@@ -74173,11 +74903,14 @@ function updateHud(){
  $('#stars').textContent='★'.repeat(stars)+'☆'.repeat(5-stars)
  const cur=overlay==='brain'?pre:s
  const plan=cur===s?battlePlan:Tactics.identify(s.d,draft),r=(cur===s?s.rules:draft)[cur.index]
- const badge=$('#ruleNo'),custom=plan==='custom'
- badge.classList.toggle('tacticName',!custom)
- badge.textContent=custom?(cur.index>=0?num2(cur.index+1):'—'):planTitles[plan]
- $('#decisionText').textContent=s.hidden>0?'隐身中 · '+Math.ceil(s.hidden)+' 秒':custom?ruleTitle(r):tacticAction(r,cur.action)
- if(cur===s&&s.ram)$('#decisionText').textContent=s.stage===0?'蓄力 · 试探外墙':'蓄力 · 冲破障碍！'
+ const forced=cur===s&&s.ram?(s.stage===0?'蓄力 · 试探外墙':'蓄力 · 冲破障碍！'):
+  s.hidden>0?'隐身中 · '+Math.ceil(s.hidden)+' 秒':''
+ const circuit=forced?null:cur.circuit
+ const badge=$('#ruleNo'),numbered=plan==='custom'&&!circuit
+ badge.classList.toggle('tacticName',!numbered)
+ badge.textContent=numbered?(cur.index>=0?num2(cur.index+1):'—'):planTitles[plan]
+ const ordinary=!r&&cur.action==='eat'?'能量告急 · 觅食':numbered?ruleTitle(r):tacticAction(r,cur.action)
+ showDecision(circuit,forced||ordinary)
  const target=cur.target
  const focus=s.bite>0?'行动中':target?enemyLabel(target)+' · '+Math.ceil(Math.hypot(target.x-s.x,target.z-s.z))+' m':'观察中'
  $('#goal').textContent=focus+'　|　'+(s.boss?'击败首领 · 第 '+((s.cleared??s.stage)+1)+' 关':'城市级目标　'+s.level+' / 18')
@@ -74579,7 +75312,12 @@ document.addEventListener('keydown',e=>{
   return
  }
  if(s?.result&&!overlay)return
- if(e.key==='Escape'&&overlay==='brain'){actions.cancelBrain();return}
+ if(e.key==='Escape'&&overlay==='brain'){
+  if(e.repeat)return
+  if(layer.classList.contains('brainMode'))actions.showPuzzle()
+  else actions.cancelBrain()
+  return
+ }
  if(e.key==='Escape'&&overlay==='modal'){closeLayer();return}
  if(/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)||e.repeat)return
  const k=e.key.toLowerCase()
