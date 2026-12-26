@@ -55226,7 +55226,7 @@ const Sim = (() => {
     const nodes=s.meta?.nodes??0;
     let index=-1,action='walk',target=null;
     const reasons=rules.map((r,i)=>{
-      if(i>=10+nodes)return '超出本能条数上限';
+      if(i>=10+nodes)return '已超出规则上限';
       if(nodeKeys.indexOf(r.cond)>=nodes)return '尚未解锁此条件';
       const v=values[r.cond],a=r.action;
       const match=r.cond==='always'||(r.op==='>='?v>=r.value:r.op==='<'?v<r.value:r.op==='='?v===+r.value:false);
@@ -55237,7 +55237,7 @@ const Sim = (() => {
       if(['attack','flee'].includes(a)) {t=r.cond==='boss'&&s.boss?s.boss:seen[0];if(!t)return '没有追兵';}
       else if(a==='eat') {t=meal;if(!t)return '食物补给中';}
       else if(a==='rest'&&(s.hp>=99.95||s.energy<=1))return s.hp>=99.95?'生命已满':'能量不足';
-      if(index>=0)return '被第 '+(index+1)+' 条抢先';
+      if(index>=0)return '优先执行第 '+(index+1)+' 条';
       index=i;action=a;target=t;
       return t?'目标 · '+(t.name||names[t.kind])+' '+Math.ceil(len(s,t))+' 米':'满足条件';
     });
@@ -56504,6 +56504,69 @@ const Sim = (() => {
   }
   return {create,step,choose,future,outfitted,preview,defaults,genes,conds,conditions,actions,available,traits,meleeDamage,patrolPower};
 })();
+
+// Only the ordered rules are saved. Recognise a quick plan again on opening
+// the editor, without attaching metadata to hand-edited rules or old saves.
+const Tactics=(()=>{
+ const supplies={late:[8,25],normal:[12,38],early:[22,55]}
+ const recovery={late:40,normal:58,early:75}
+ const retreats={solo:2,three:3,four:4}
+ function plans(){
+  return {
+   balanced:{boss:'dodge',crowd:'normal',supply:'normal',rest:'normal'},
+   assault:{boss:'dodge',crowd:'fight',supply:'late',rest:'late'},
+   survive:{boss:'dodge',crowd:'solo',supply:'early',rest:'early'}
+  }
+ }
+ function compile(d,{boss,crowd,supply,rest}){
+  // Sim.defaults returns new nodes, including the armour-dependent retreat.
+  const [evade,urgent,duel,withdraw,attack,stock,heal,seek]=Sim.defaults(d)
+  const [critical,idle]=supplies[supply]
+  urgent.value=critical
+  stock.value=idle
+  heal.value=recovery[rest]
+  if(crowd!=='normal'&&crowd!=='fight')withdraw.value=retreats[crowd]
+  const rules=[]
+  if(boss==='dodge')rules.push(evade)
+  rules.push(urgent,duel)
+  if(crowd!=='fight')rules.push(withdraw)
+  rules.push(attack,stock,heal,seek)
+  return rules
+ }
+ function decode(d,rules){
+  if(!Array.isArray(rules)||rules.length<6||rules.length>8)return null
+  const boss=rules[0]?.cond==='danger'?'dodge':'rush'
+  const first=boss==='dodge'?1:0
+  const supply=Object.keys(supplies).find(k=>supplies[k][0]===rules[first]?.value)
+  const rest=Object.keys(recovery).find(k=>recovery[k]===rules.at(-2)?.value)
+  if(!supply||!rest)return null
+  const retreat=rules[first+2]
+  let crowd='fight'
+  if(retreat?.action==='flee'){
+   // A change of armour must not overwrite a previous three/four-enemy limit.
+   crowd=retreat.value===Sim.defaults(d)[3].value?'normal':
+    Object.keys(retreats).find(k=>retreats[k]===retreat.value)
+   if(!crowd)return null
+  }
+  // Reject partial matches, reordered nodes and extra fields. Editing a single
+  // setting must never silently rebuild a different advanced rule list.
+  const settings={boss,crowd,supply,rest},expected=compile(d,settings)
+  if(expected.length!==rules.length)return null
+  return expected.every((r,i)=>{
+   const a=rules[i]
+   return a&&Object.keys(a).length===4&&r.cond===a.cond&&r.op===a.op&&r.value===a.value&&r.action===a.action
+  })?settings:null
+ }
+ function identify(d,rules){
+  const config=decode(d,rules)
+  if(!config)return 'custom'
+  for(const [id,plan] of Object.entries(plans(d))){
+   if(Object.keys(plan).every(k=>plan[k]===config[k]))return id
+  }
+  return 'mixed'
+ }
+ return {plans,compile,decode,identify}
+})()
 
 // The club's articulated mascot. Local forward is -X. One unit is roughly a head radius.
 // Combine static surfaces per joint, with two cel/ink passes and no external texture files.
@@ -69075,6 +69138,7 @@ for(const n of ['club','table','skills','portrait']){
  app.style.setProperty('--'+n,'url("'+url+'")')
 }
 const icons={
+ crown:'<path d="M1 5L7 11L12 2L17 11L23 5L21 18H3ZM3 20H21V23H3Z"/>',
  paw:'<ellipse cx="12" cy="16.5" rx="7" ry="5"/><circle cx="4.5" cy="10" r="2.5"/><circle cx="9" cy="5" r="2.7"/><circle cx="15.4" cy="5" r="2.7"/><circle cx="20" cy="10" r="2.5"/>',
  book:'<path d="M1 4Q7 2 11 5V22Q6 19 1 20M23 4Q17 2 13 5V22Q18 19 23 20"/>',
  pic:'<path fill-rule="evenodd" d="M1 3H23V21H1ZM4 6V17L9 11 13 16 16 14 20 18V6Z"/><circle cx="16" cy="10" r="2.4"/>',
@@ -69429,11 +69493,11 @@ function geneStats(g){
 }
 function guide(){
  const ids=Object.keys(Sim.genes),skills=ids.filter(id=>Sim.genes[id].type!=='mutation'),weapons=ids.filter(id=>Sim.genes[id].type==='mutation')
- const intro='<div class="how"><b>社团活动指南</b><p>捏好三阶形态，给二阶和三阶各挑一种天赋。投放后，怪兽从上往下执行第一条可用的本能。'+(matchMedia('(pointer:coarse)').matches?'点「改本能」暂停并调整规则。单指拖动旋转镜头，双指捏合缩放。':'按 B 暂停改规则，空格暂停观察。')+'</p>'+
+ const intro='<div class="how"><b>社团活动指南</b><p>捏好三阶形态，给二阶和三阶各挑一种天赋。点「选择战术」起名登记。第一局试试「稳扎稳打」，怪兽会自己觅食和战斗。'+(matchMedia('(pointer:coarse)').matches?'单指拖动旋转镜头，双指捏合缩放。点「换战术」暂停调整。':'按 B 暂停换战术，按空格暂停观察。')+'</p>'+
   '<div class="guidePath">'+['蒙面骑士','超级机器人','光之巨人'].map((name,i)=>'<div><b>LV.'+num2(bossLevels[i])+'</b><strong>'+name+'</strong><small>击破 → '+['二阶觉醒','三阶觉醒','城市级巨兽'][i]+'</small></div>').join('')+'</div>'+
   '<p>进食、击退追兵、破坏建筑、驱散行人和击毁车辆都能获得 DNA。每次升级从三个 DNA 因子中选一个。技能立即生效，武装需要安装。各关随机出现一名首领，击败后才能进化。</p>'+
   '<p>标有「扫街」的武装会自动攻击建筑、行人和车辆，命中可获得 DNA。扫街间隔和战斗冷却分开计算，遇到追兵优先迎战。点形态栏查看各类目标贡献的 DNA。</p>'+
-  '<p>默认本能会自动避招。首领蓄力时，怪兽连续逃跑 0.3 秒，整招减伤 20%。首领露出破绽时，反击伤害变为 1.65 倍。血条旁的红色标记是实际扣血，蓝字是护盾吸收量。</p></div>'
+  '<p>三套方案默认都会避招。首领蓄力时，怪兽连续逃跑 0.3 秒，整招减伤 20%。首领露出破绽时，反击伤害变为 1.65 倍。血条旁的红色标记是实际扣血，蓝字是护盾吸收量。</p><p>战术手册里可以换整套方案，也能单独调整首领、追兵、补给或休整。想改变行动顺序，在「高级规则」里拖动编号。战斗中换战术只对本局生效。</p></div>'
  function section(key,name,list){
   return '<section id="guide-'+key+'"><h3>'+name+' <span>'+list.filter(id=>unlocked.includes(id)).length+' / '+list.length+' 已获得</span></h3><div class="codex">'+list.map((id,i)=>{
    const g=Sim.genes[id]
@@ -69461,7 +69525,7 @@ actions.guideJump=key=>{
 function album(){
  const thumbs=savedBodies.map((b,i)=>'<div class="record"><img src="'+b.img+'" alt="模型快照"><div><strong>'+esc(b.d.name)+'</strong><small>模型快照 · '+b.date+'</small>'+btn('restore:'+i,'继续制作','yellow')+btn('forget:'+i,'移除','white')+'</div></div>').join('')
  const list=records.map((b,i)=>'<div class="record"><img src="'+b.img+'" alt="出发时"><img src="'+b.end+'" alt="终局"><div><strong>'+esc(b.d.name)+' · '+b.grade+'</strong><small>'+b.stats+'</small>'+btn('loadRun:'+i,'载入初始设计','yellow')+'</div></div>').join('')
- modal('社团相册','<h3>怪兽留档　'+savedBodies.length+' / 6</h3>'+(thumbs||'<p>在手工桌按下「留档」，就能保存这头怪兽的设计和初始本能。</p>')+'<h3>最近的冒险</h3>'+(list||'<p>每次冒险结束，出发照和最终形态都会贴在这里。</p>'))
+ modal('社团相册','<h3>怪兽留档　'+savedBodies.length+' / 6</h3>'+(thumbs||'<p>在手工桌按下「留档」，就能保存这头怪兽的设计和开局战术。</p>')+'<h3>最近的冒险</h3>'+(list||'<p>每次冒险结束，出发照和最终形态都会贴在这里。</p>'))
 }
 function restore(b){if(!b)return;d=copy(b.d);rules=copy(b.rules);remember();edit()}
 Object.assign(actions,{home,close:closeLayer,guide,album,restore:i=>restore(savedBodies[i]),loadRun:i=>restore(records[i]),
@@ -69688,7 +69752,7 @@ const Research=(()=>{
   atk:{name:'近战力量',desc:'每级基础近战伤害 +1',max:5,prices:[5,9,15,23,32]},
   def:{name:'皮肤硬化',desc:'每级基础减伤 +2 个百分点',max:4,prices:[7,14,24,36]},
   speed:{name:'移动速度',desc:'每级基础移速 +2%',max:4,prices:[5,10,18,28]},
-  nodes:{name:'本能节点',desc:'每级多写一条规则，依次解锁首领破绽、护盾生效、首领半血强化',max:3,prices:[6,14,24]},
+  nodes:{name:'战术进阶',desc:'每级多一条高级规则，依次解锁首领破绽、护盾生效、首领半血强化',max:3,prices:[6,14,24]},
   slots:{name:'开局变异槽',desc:'每级可多带一件自选武装，随时免费换装',max:3,prices:[10,24,48]}
  }
  const key='research',receipts=new WeakMap()
@@ -69920,7 +69984,7 @@ function studioUI(){
  '<div class="nametag"><i>NAME</i><input id="name" maxlength="10" aria-label="怪兽名称" value="'+esc(d.name)+'">'+btn('templates','模板库 · '+Species.all.length,'black')+'</div>'+
  '<div class="tools">'+[['motion','next','动作'],['shape','paw','塑形'],['limb','bone','四肢'],['parts','eye','器官'],['paint','brush','上色'],['face','smile','捏脸']].map(([k,i,l])=>btn('tab:'+k,ic(i)+l,tab===k?'yellow':'white')).join('')+'</div>'+
  Chain.row()+'<div id="nodes"></div><div id="props" class="paper touch scroll" data-tab="'+tab+'"></div><div id="stats"></div>'+
- '<div class="foot"><div id="undo">'+btn('undo',ic('undo'),'white','撤销')+btn('redo',ic('undo'),'white redo','重做')+'</div><div class="footmid">'+btn('donor','部件库','purple')+btn('tryWalk',walk?'停下':Flight06.kind(d)==='ground'?'试走':'试飞',walk?'yellow':'white')+btn('resetCam','复位','white','重置镜头')+btn('keep',ic('cam')+'留档','black')+'</div>'+btn('program','编写本能 '+ic('next'),'yellow big')+'</div>'
+ '<div class="foot"><div id="undo">'+btn('undo',ic('undo'),'white','撤销')+btn('redo',ic('undo'),'white redo','重做')+'</div><div class="footmid">'+btn('donor','部件库','purple')+btn('tryWalk',walk?'停下':Flight06.kind(d)==='ground'?'试走':'试飞',walk?'yellow':'white')+btn('resetCam','复位','white','重置镜头')+btn('keep',ic('cam')+'留档','black')+'</div>'+btn('program','选择战术 '+ic('next'),'yellow big')+'</div>'
  $('#name').onfocus=()=>checkpoint();$('#name').onchange=e=>{d.name=e.target.value.trim()||'无名兽';e.target.value=d.name;remember();stats()}
  panel();stats()
  if(scrollTop&&smallBench.matches)$('#props').scrollTop=scrollTop
@@ -72132,25 +72196,126 @@ const Workshop06=(()=>{
  return {open}
 })()
 
-let draft,practice,pre,keptScroll=0,suggestFirst=null
+let draft,practice,pre,keptScroll=0,advancedMode=false,drillMode='live',undoDrafts=[]
 const researchConditions=['exposed','shielded','enraged']
 const binaryCondition=r=>r.cond==='boss'||r.cond==='danger'||researchConditions.includes(r.cond)
 const ruleLimit=()=>10+practice.meta.nodes
-const ruleTitle=r=>r?(r.cond==='always'?'总是':Sim.conds[r.cond]+' '+(r.op==='>='?'≥':r.op)+' '+r.value)+' → '+Sim.actions[r.action]:'自由探索'
-function program(id=null){
+const planTitles={balanced:'稳扎稳打',assault:'主动出击',survive:'游击求生',mixed:'自由搭配',custom:'自编战术'}
+const planSlogans={balanced:'被围就撤',assault:'迎战所有追兵',survive:'只打落单的'}
+const planArt={
+ balanced:'<path fill="#8461ed" d="M32 3L57 12 54 36Q49 52 32 61Q14 52 10 36L7 12Z"/><path fill="#fff" d="M32 9L50 16 48 34Q45 45 32 54Z" stroke="none"/><path fill="#ffdf13" d="M35 14L16 35H28L25 49 47 26H34Z" stroke-width="3"/>',
+ assault:'<path fill="#ff6356" d="M6 34L18 31 14 13 31 22 43 4 44 22 61 20 49 37 59 48 40 47 33 60 23 46 5 51 12 39Z"/><path fill="white" d="M14 44L29 25 32 32 52 19 33 42 30 36Z" stroke-width="3"/>',
+ survive:'<path fill="#50e6c6" d="M4 11Q20 21 38 17L58 8 51 24 42 27 51 27 40 39 29 41 37 46 24 55 8 53 23 36 13 29 25 29 11 23Z"/><path fill="white" d="M11 51L34 28 49 21 28 43Z" stroke-width="3"/>'
+}
+function planButton(k){
+ const art='<svg viewBox="0 0 64 64" aria-hidden="true" stroke="#171221" stroke-width="4.2" stroke-linejoin="round">'+planArt[k]+'</svg>'
+ return btn('plan:'+k,art+'<strong>'+planTitles[k]+'</strong><small>'+planSlogans[k]+'</small>','planPick')
+}
+function ruleTitle(r){
+ if(!r)return '自由探索'
+ const {cond,op,value,action}=r
+ const act=Sim.actions[action]
+ if(cond==='always')return '平时 · '+act
+ if(binaryCondition(r)&&op==='='){
+  const yes={boss:'首领在场',danger:'首领蓄力',exposed:'首领破绽',shielded:'护盾生效',enraged:'首领狂暴'}
+  const no={boss:'没有首领',danger:'未在蓄力',exposed:'没有破绽',shielded:'没有护盾',enraged:'未狂暴'}
+  return (value?yes:no)[cond]+' · '+act
+ }
+ const percent=cond==='hp'||cond==='energy'
+ const title=percent?(cond==='hp'?'生命':'能量'):Sim.conds[cond]
+ return title+(op==='>='?'≥':op)+value+(percent?'%':'')+' · '+act
+}
+function tacticAction(r,action){
+ if(!r)return '自由探索'
+ if(r.cond==='danger')return '首领蓄力 · 闪避'
+ if(r.cond==='boss')return '迎战首领'
+ if(r.cond==='enemies')return action==='flee'?'遭到包围 · 撤退':'发现追兵 · 反击'
+ if(r.cond==='energy')return '补充能量 · 觅食'
+ if(r.cond==='hp')return '脱离战斗 · 休息回血'
+ return '沿街觅食'
+}
+function program(){
  if(mode==='edit'){
   remember();renderStudio(0)
   const forms=Chain.forms(d)
   practice=Sim.create(forms[0],rules,1,true,forms,Research.get())
  }else practice=s
- suggestFirst=id
- draft=copy(practice.rules);keptScroll=0
- showLayer('brain','<div class="brainPane paper"><header class="row"><h2>改本能！<i>BRAIN EDIT</i></h2>'+btn('cancelBrain','×','close','取消编辑')+'</header><div class="brainInfo">从上往下，执行第一条能做到的本能。拖动编号排序。</div><div id="suggest"></div><div class="scroll" id="tape"></div><div class="row brainButtons">'+btn('moreRule','＋ 添加规则','purple')+btn('defaults','恢复默认','white')+btn('apply',mode==='edit'?'投放东京 '+ic('next'):'保存本能 '+ic('next'),'yellow')+'</div></div><aside class="readout"><b id="previewLabel"></b><p id="explain"></p><div id="senses"></div></aside>'+(mode==='edit'?'<div class="adjust">'+btn('saveBrain','保存并回到手工桌','black')+'</div>':''),'brainMode')
- renderTape()
+ draft=copy(practice.rules);keptScroll=0;advancedMode=false;drillMode='live';undoDrafts=[]
+ showLayer('brain',
+  '<div class="brainPane paper"><header class="row"><h2>战术手册<i>TACTICS</i></h2>'+
+  btn('advanced','高级规则 '+ic('next'),'openRules black')+btn('cancelBrain','×','close','放弃修改并关闭')+'</header>'+
+  '<div id="planBook" class="scroll"><div class="planChoices" role="group" aria-label="战术方案">'+Object.keys(planArt).map(planButton).join('')+'</div>'+
+  '<div class="planStrip"><b id="planLabel"></b><span></span><small>按情况调整</small></div><div id="planRows"></div></div>'+
+  '<div class="brainInfo">从上往下，执行第一条能做到的规则。拖动编号排序。</div><div id="suggest"></div><div class="scroll" id="tape"></div>'+
+  '<div class="row brainButtons">'+btn('undoTactic',ic('undo')+'撤销','white','撤销上一步')+
+  btn('moreRule','＋ 添加规则','purple')+btn('defaults','恢复默认','white')+
+  btn('apply',mode==='edit'?'投放东京 '+ic('next'):'本局采用 '+ic('next'),'yellow')+'</div></div>'+
+  '<aside class="readout"><b id="previewLabel"></b><p id="explain" aria-live="polite"></p><div id="senses"></div>'+
+  '<div id="drills" role="group" aria-label="切换演练场景">'+Object.entries({live:mode==='edit'?'开局':'现场',pack:'被围',windup:'蓄力',hungry:'饥饿',wound:'受伤'}).map(([k,v])=>btn('drill:'+k,v)).join('')+'</div></aside>'+
+  (mode==='edit'?'<div class="adjust">'+btn('saveBrain','保存并回到手工桌','black')+'</div>':''),'brainMode')
+ renderBook()
+}
+function syncUndo(){
+ $('[data-do="undoTactic"]').disabled=!undoDrafts.length
+}
+function keepDraft(){
+ const previous=undoDrafts.at(-1)
+ if(!previous||JSON.stringify(previous)!==JSON.stringify(draft))undoDrafts.push(copy(draft))
+ if(undoDrafts.length>48)undoDrafts.shift()
+ syncUndo()
+}
+function useDraft(next){
+ if(JSON.stringify(draft)===JSON.stringify(next))return
+ keepDraft()
+ draft=next;keptScroll=0
+ renderBook()
+}
+function renderBook(){
+ const toggle=$('[data-do="advanced"]')
+ toggle.innerHTML=advancedMode?ic('back')+' 战术方案':'高级规则 '+ic('next')
+ toggle.setAttribute('aria-expanded',String(advancedMode))
+ layer.classList.toggle('isAdvanced',advancedMode)
+ $('#planBook').hidden=advancedMode
+ $('#tape').hidden=!advancedMode
+ syncUndo()
+ if(advancedMode)renderTape()
+ else renderPlans()
+}
+function renderPlans(){
+ const book=$('#planBook'),config=Tactics.decode(practice.d,draft),id=Tactics.identify(practice.d,draft)
+ const scroll=book.scrollTop,focus=document.activeElement?.dataset.do
+ book.dataset.plan=id
+ for(const key of Object.keys(planArt)){
+  $('[data-do="plan:'+key+'"]').setAttribute('aria-pressed',String(key===id))
+ }
+ $('#planLabel').textContent=planTitles[id]
+ $('.planStrip small').textContent=config?'可单独调整以下四项':'按优先级执行 · '+draft.length+' 条'
+ const rows=$('#planRows')
+ if(!config){
+  rows.innerHTML='<p class="customHint">已保留自编顺序。选上方方案可替换，点「撤销」可还原。</p>'+
+   draft.map((r,i)=>'<div class="ruleBrief"><i>'+num2(i+1)+'</i>'+esc(ruleTitle(r))+'</div>').join('')
+ }else{
+  const row=(k,icon,label,items,hint,warning=false)=>'<section class="planRow'+(warning?' dangerPlan':'')+'" data-group="'+k+'">'+
+   '<h3>'+ic(icon)+label+'</h3><div class="planTools" role="group" aria-label="'+label+'">'+
+   Object.entries(items).map(([v,n])=>'<button data-do="tune:'+k+':'+v+'" aria-pressed="'+(config[k]===v)+'">'+n+'</button>').join('')+'</div><p>'+hint+'</p></section>'
+  const dodge=config.boss==='dodge',solo=config.crowd==='solo',all=config.crowd==='fight'
+  const limit=draft.find(r=>r.cond==='enemies'&&r.action==='flee')?.value
+  const energy=draft.filter(r=>r.cond==='energy')
+  const threshold=solo||all?Sim.defaults(practice.d)[3].value:limit
+  const crowd={solo:'只打落单',[solo||all?'normal':config.crowd]:threshold+' 人就撤',fight:'全部迎战'}
+  rows.innerHTML=
+   row('boss','crown','首领',{dodge:'避招反击',rush:'硬扛抢攻'},dodge?'首领蓄力时先躲，出招后再反击。':'高风险！首领蓄力时也不躲闪。',!dodge)+
+   row('crowd','paw','追兵',crowd,all?'无论有多少追兵，都留下来反击。':solo?'只跟一名追兵交手，遇到两名就撤。':'遇到 '+limit+' 名或更多追兵时，先撤出包围。')+
+   row('supply','bolt','补给',{late:'晚点吃',normal:'按需吃',early:'尽早吃'},'能量低于 '+energy[0].value+'% 就先吃，脱战后提前到 '+energy[1].value+'%。')+
+   row('rest','heart','休整',{late:'低于 40%',normal:'低于 58%',early:'低于 75%'},'脱战且能量充足时，生命低于 '+draft.at(-2).value+'% 就休息回血。')
+ }
+ if(focus?.startsWith('tune:'))book.querySelector('[data-do="'+focus+'"]')?.focus({preventScroll:true})
+ book.scrollTop=scroll
+ previewBrain()
 }
 function renderTape(){
  const tape=$('#tape'),conditions=Sim.conditions(practice),meta=practice.meta
- const bonuses=[meta.atk&&'近战 +'+meta.atk,meta.def&&'减伤 +'+meta.def*2+'%',meta.speed&&'移速 +'+meta.speed*2+'%',meta.nodes&&'本能节点 '+meta.nodes,...meta.picks.map(id=>Sim.genes[id].name)].filter(Boolean)
+ const bonuses=[meta.atk&&'近战 +'+meta.atk,meta.def&&'减伤 +'+meta.def*2+'%',meta.speed&&'移速 +'+meta.speed*2+'%',meta.nodes&&'战术进阶 '+meta.nodes,...meta.picks.map(id=>Sim.genes[id].name)].filter(Boolean)
  $('#suggest').innerHTML=practice.boss?'蓄力时自动逃跑满 0.3 秒，本招减伤 20%。':mode==='edit'&&bonuses.length?'开局 · '+bonuses.map(v=>'<span>'+esc(v)+'</span>').join(''):practice.genes.length?'DNA 技能与武装自动生效，无需添加规则。':''
  $('#suggest').classList.toggle('brainLoadout',mode==='edit'&&!!bonuses.length)
  const add=$('[data-do="moreRule"]')
@@ -72158,16 +72323,18 @@ function renderTape(){
  add.disabled=draft.length>=ruleLimit()
  const opts=Object.fromEntries(Sim.available(practice).map(a=>[a,Sim.actions[a]]))
  const sel=(obj,val,key,lab)=>'<select aria-label="'+lab+'" data-r="'+key+'">'+options(obj,val)+'</select>'
- tape.innerHTML=draft.map((r,i)=>'<div class="line" data-idx="'+i+'"><div class="logic"><button class="grip" aria-label="拖动规则 '+(i+1)+'">'+num2(i+1)+'</button>'+sel(conditions,r.cond,'cond','条件')+(r.cond==='always'?'<span class="fill"></span>':sel({'>=':'≥','=':'=','<':'<'},r.op,'op','比较符')+(binaryCondition(r)?sel({0:'0 否',1:'1 是'},r.value,'value','状态'):'<input aria-label="阈值" type="number" min="0" max="'+(r.cond==='level'?18:100)+'" value="'+r.value+'" data-r="value">'))+'<span>→</span>'+sel(opts,r.action,'action','动作')+'</div><div class="row"><small id="why'+i+'"></small><div class="shift">'+btn('up:'+i,'↑','','上移')+btn('down:'+i,'↓','','下移')+btn('del:'+i,'×','','删除规则')+'</div></div></div>').join('')
+ tape.innerHTML=draft.map((r,i)=>'<div class="line" data-idx="'+i+'"><div class="logic"><button class="grip" aria-label="拖动规则 '+(i+1)+'">'+num2(i+1)+'</button>'+sel(conditions,r.cond,'cond','条件')+(r.cond==='always'?'<span class="fill"></span>':sel({'>=':'≥','=':'=','<':'<'},r.op,'op','比较符')+(binaryCondition(r)?sel({0:'否',1:'是'},r.value,'value','状态'):'<input aria-label="阈值" type="number" min="0" max="'+(r.cond==='level'?18:100)+'" value="'+r.value+'" data-r="value">'))+'<span>→</span>'+sel(opts,r.action,'action','动作')+'</div><div class="row"><small id="why'+i+'"></small><div class="shift">'+btn('up:'+i,'↑','','上移')+btn('down:'+i,'↓','','下移')+btn('del:'+i,'×','','删除规则')+'</div></div></div>').join('')
  tape.scrollTop=keptScroll
  tape.oninput=e=>{
   const key=e.target.dataset.r;if(!key)return
   const i=+e.target.closest('.line').dataset.idx,r=draft[i]
+  if(key!=='value'||e.target.tagName==='SELECT'||!e.target.dataset.edited)keepDraft()
+  e.target.dataset.edited='1'
   r[key]=key==='value'?clamp(Math.round(+e.target.value),0,r.cond==='level'?18:100):e.target.value
   if(key==='cond'){r.op=binaryCondition(r)?'=':['hp','energy'].includes(r.cond)?'<':'>=';r.value=r.op==='<'?40:1}
   if(key==='cond'||key==='action'){keptScroll=tape.scrollTop;renderTape()}else previewBrain()
  }
- tape.onchange=e=>{if(e.target.dataset.r==='value')e.target.value=draft[+e.target.closest('.line').dataset.idx].value}
+ tape.onchange=e=>{delete e.target.dataset.edited;if(e.target.dataset.r==='value')e.target.value=draft[+e.target.closest('.line').dataset.idx].value}
  for(const b of tape.querySelectorAll('.grip'))b.onpointerdown=e=>{
   if(e.button!==0||!e.isPrimary)return
   const line=b.closest('.line'),start=e.clientY,from=+line.dataset.idx
@@ -72221,46 +72388,91 @@ function renderTape(){
  }
  previewBrain()
 }
+// A drill feeds a hypothetical scene to the same evaluator. The live
+// prediction stays separate so applying a tactic never saves a dummy target.
+function drillPreview(){
+ if(drillMode==='live')return pre
+ const b=drillMode==='windup',hurt=drillMode==='wound',hungry=drillMode==='hungry'
+ const unit={x:practice.x+4,z:practice.z,kind:b?'boss':'car',hp:100}
+ const boss=b?{...unit,boss:true,name:'首领',phase:'windup'}:null
+ const enemies=b?[boss]:hurt?[]:hungry?[unit]:[unit,{...unit,x:unit.x+2},{...unit,x:unit.x+4}]
+ return Sim.preview({...practice,boss,enemies,hp:hurt?50:100,energy:hungry?16:80,shield:0,target:null},draft)
+}
+function ruleReason(r,p,i){
+ const reason=p.reasons[i]
+ if(!reason.startsWith('当前 '))return reason
+ const v=p.values[r.cond]
+ if(binaryCondition(r))return v?'条件已发生，与设定不符':({danger:'首领没有蓄力',boss:'首领尚未登场',exposed:'首领没有露出破绽',shielded:'护盾未生效',enraged:'首领未强化'})[r.cond]
+ if(r.cond==='hp'||r.cond==='energy')return (r.cond==='hp'?'生命':'能量')+'还有 '+v+'%，未满足'
+ if(r.cond==='enemies')return v?'附近有 '+v+' 名追兵':'附近没有追兵'
+ return reason
+}
 function previewBrain(){
  pre=Sim.preview(practice,draft)
- for(let i=0;i<draft.length;i++){
-  const el=$('#why'+i)
-  el.closest('.line').classList.toggle('runs',pre.index===i)
-  el.textContent=(pre.index===i?'▶ 执行 · ':'')+pre.reasons[i]
+ const p=drillPreview(),v=p.values,live=drillMode==='live',current=draft[p.index]
+ if(advancedMode){
+  for(let i=0;i<draft.length;i++){
+   const el=$('#why'+i)
+   el.closest('.line').classList.toggle('runs',p.index===i)
+   el.textContent=(p.index===i?'▶ 执行 · ':'')+ruleReason(draft[i],p,i)
+  }
+ }else{
+  const group=({danger:'boss',boss:'boss',enemies:'crowd',energy:'supply',hp:'rest',always:'supply'})[current?.cond]
+  const rows=$('#planRows')
+  for(const row of rows.children)row.classList.toggle('now',row.dataset.group?row.dataset.group===group:p.index>=0&&row===rows.children[p.index+1])
  }
- $('#previewLabel').textContent=formLabels[practice.stage]+(s?'现场预演':'投放预演')+'　'+(pre.index<0?'保底':'#'+num2(pre.index+1))
- $('#explain').textContent=Sim.actions[pre.action]+(pre.target?' · '+(pre.target.name||foods[pre.target.kind]):'')
- const v=pre.values
- const sensors=researchConditions.slice(0,practice.meta.nodes).map(k=>Sim.conds[k]+' '+v[k])
- const status=['追兵 '+v.enemies,...(v.boss?['首领在场 1','首领蓄力 '+v.danger]:['无人机 '+v.drones]),'食物 '+v.food,'能量 '+v.energy+'%']
- const group=values=>values.map(str=>'<span>'+esc(str)+'</span>').join('　')
- $('#senses').innerHTML=group(status)+(sensors.length?'\n'+group(sensors):'')
+ for(const b of $('#drills').children)b.setAttribute('aria-pressed',String(b.dataset.do==='drill:'+drillMode))
+ const head=live?(mode==='edit'?'开局预演':'现场预演'):'战术演练'
+ const action={eat:'寻找食物',attack:'反击',rest:'休息回血',walk:'自由探索',flee:v.danger?'闪避':'撤退'}[p.action]
+ const target=p.target?.name||foods[p.target?.kind]
+ $('#previewLabel').textContent=head+(advancedMode&&p.index>=0?'　#'+num2(p.index+1):'')
+ $('#explain').textContent=action+(target&&p.action!=='flee'?' · '+target:'')
+ const details=[v.boss?(v.danger?'首领蓄力':'首领在场'):'追兵 '+v.enemies,'生命 '+v.hp+'%','能量 '+v.energy+'%']
+ if(advancedMode)details.push('食物 '+v.food,'无人机 '+v.drones,...researchConditions.slice(0,practice.meta.nodes).map(k=>Sim.conds[k]+(v[k]?' ✓':' ×')))
+ $('#senses').innerHTML=details.map(str=>'<span>'+esc(str)+'</span>').join(' ')
 }
 function moveRule(i,j){
- if(j>=0&&j<draft.length)draft.splice(j,0,...draft.splice(i,1))
+ if(j<0||j>=draft.length||i===j)return
+ keepDraft()
+ draft.splice(j,0,...draft.splice(i,1))
  keptScroll=$('#tape').scrollTop;renderTape()
  $('#tape').children[j]?.scrollIntoView({block:'nearest'})
 }
 function saveProgram(start){
  if(mode==='edit'){
   rules=copy(draft);remember();closeLayer();if(start)launch()
-  else toast('初始本能已保存')
+  else toast('已保存开局战术')
  }else{
-  s.rules=copy(draft);s.think=0;s.index=pre.index;s.action=pre.action;s.target=pre.target;s.direction=null;closeLayer();updateHud()
+  s.rules=copy(draft);battlePlan=Tactics.identify(s.d,s.rules);s.think=0;s.index=pre.index;s.action=pre.action;s.target=pre.target;s.direction=null;closeLayer();updateHud()
  }
 }
 function putRule(r,first){
- if(draft.length>=ruleLimit())return toast('最多写 '+ruleLimit()+' 条本能，请先删除一条')
+ if(draft.length>=ruleLimit())return toast('最多写 '+ruleLimit()+' 条规则，请先删除一条')
  const at=first?0:draft.findIndex(t=>t.cond==='always')
-  const pos=at<0?draft.length:at
-  draft.splice(pos,0,copy(r))
-  keptScroll=$('#tape').scrollTop;renderTape()
-  $('#tape').children[pos]?.scrollIntoView({block:'nearest'})
+ const pos=at<0?draft.length:at
+ keepDraft()
+ draft.splice(pos,0,copy(r))
+ keptScroll=$('#tape').scrollTop;renderTape()
+ $('#tape').children[pos]?.scrollIntoView({block:'nearest'})
 }
 Object.assign(actions,{
  program:()=>program(),cancelBrain:()=>{closeLayer();if(s)updateHud()},
- defaults:()=>{draft=Sim.defaults(practice.d);keptScroll=0;renderTape()},
- up:i=>moveRule(+i,+i-1),down:i=>moveRule(+i,+i+1),del:i=>{if(draft.length===1)return toast('至少保留一条本能');keptScroll=$('#tape').scrollTop;draft.splice(+i,1);renderTape()},
+ plan:id=>useDraft(Tactics.compile(practice.d,Tactics.plans(practice.d)[id])),
+ tune:(k,v)=>{
+  const config=Tactics.decode(practice.d,draft)
+  if(config)useDraft(Tactics.compile(practice.d,{...config,[k]:v}))
+ },
+ drill:key=>{drillMode=key;previewBrain()},
+ advanced:()=>{
+  if(advancedMode)keptScroll=$('#tape').scrollTop
+  advancedMode=!advancedMode;renderBook()
+ },
+ undoTactic:()=>{if(undoDrafts.length){draft=undoDrafts.pop();renderBook()}},
+ defaults:()=>useDraft(Sim.defaults(practice.d)),
+ up:i=>moveRule(+i,+i-1),down:i=>moveRule(+i,+i+1),del:i=>{
+  if(draft.length===1)return toast('至少保留一条规则')
+  keepDraft();keptScroll=$('#tape').scrollTop;draft.splice(+i,1);renderTape()
+ },
  moreRule:()=>putRule({cond:'energy',op:'<',value:50,action:'eat'},false),
  apply:()=>saveProgram(true),saveBrain:()=>saveProgram(false)
 })
@@ -72345,7 +72557,7 @@ Object.assign(actions,{pickGene,confirmGene})
  }
  function effect(id,m){
   const n=m[id]
-  if(id==='nodes')return '可写 '+(10+n)+' 条规则'+(n===3?' · 已开放全部条件':' · 下一级开放「'+Sim.conds[['exposed','shielded','enraged'][n]]+'」')
+  if(id==='nodes')return '高级规则上限 '+(10+n)+' 条'+(n===3?' · 条件已全部解锁':' · 下级解锁「'+Sim.conds[['exposed','shielded','enraged'][n]]+'」')
   if(id==='slots')return '开局可自选 '+n+' 件武装 · 免费换装'
   return Research.items[id].desc
  }
@@ -73328,7 +73540,7 @@ const News=(()=>{
     '<section class="settingsIntro"><div><strong>片头自动播放</strong><small>主页可随时重播</small></div>'+
      '<div role="group" aria-label="启动时播放片头">'+intro.map(([k,v])=>btn('introMode:'+k,v)).join('')+'</div></section>'+
    '</div>'+
-   '<footer><div class="settingsKeys"><kbd>空格</kbd> 暂停　<kbd>B</kbd> 改本能　<kbd>C</kbd> 镜头　<kbd>Esc</kbd> 返回</div>'+
+   '<footer><div class="settingsKeys"><kbd>空格</kbd> 暂停　<kbd>B</kbd> 换战术　<kbd>C</kbd> 镜头　<kbd>Esc</kbd> 返回</div>'+
     btn('undoPrefs','撤销','white')+btn('resetPrefs',ic('undo')+'恢复默认设置','black','恢复默认设置，保留游戏存档')+'</footer></article>')
   const panel=root()
   refresh()
@@ -73624,7 +73836,7 @@ const Opening=(()=>{
      <div class="nmWheels" role="group" aria-label="点选名字" aria-live="polite">`+[0,1,2].map(i=>btn('namePick:'+i,'')).join('')+`</div>
      <div class="nmPlan"><label><input id="namingTogether" type="checkbox">三阶共用这个名字</label><span id="namingScope"></span></div>
      <div id="namingNote" role="status"></div>
-     <div class="nmButtons">`+btn('nameBack',ic('back')+'继续捏','black','返回手工桌 · Esc')+btn('nameConfirm','盖章登记'+ic('next'),'yellow','登记后编写本能 · Enter')+`</div>
+     <div class="nmButtons">`+btn('nameBack',ic('back')+'继续捏','black','返回手工桌 · Esc')+btn('nameConfirm','盖章登记'+ic('next'),'yellow','登记后选择战术 · Enter')+`</div>
     </div>
    </article>`,'namingMode')
   plate.setAttribute('role','img')
@@ -73762,7 +73974,7 @@ const cams=['追踪','街拍','俯视']
 const formLabels=['一阶','二阶','三阶'],formLevels=[1,6,12],bossLevels=[6,12,18]
 let cam=0,rate=1,turn=0,shownEvent=null,fxTime=0,lastUi=0,ending=0,lastFrame=performance.now(),wasWalk=0
 let burstUntil=0
-let cityFrame=null
+let cityFrame=null,battlePlan='balanced'
 const clockStr=t=>num2(Math.floor(t/60))+':'+num2(Math.floor(t)%60)
 function launch(){
  if(!init3D())return
@@ -73773,6 +73985,7 @@ function launch(){
  const forms=Chain.forms(d)
  photo=albumPrint(forms[0],true)
  s=Sim.create(forms[0],rules,Math.random()*4294967296,!load('tutorial',false),forms,Research.get())
+ battlePlan=Tactics.identify(s.d,s.rules)
  burstUntil=0;cityFrame=null;delete ui.dataset.battle
  paused=false;rate=1;cam=0;turn=Math.PI-s.angle;az=-.63;el=.46;zoom=1;ending=0;shownEvent=null;wasWalk=0;fxTime=0
  switchMode('play');mount()
@@ -73784,7 +73997,7 @@ function launch(){
  btn('bigmap','<canvas id="map" width="340" height="340"></canvas>','','展开地图')+
  encounterUI()+'<div id="targetMark"></div><div id="yell"></div><div id="pausedTip">暂停中</div>'+
  '<div id="decision"><b id="ruleNo"></b><div><strong id="decisionText"></strong><small id="goal"></small></div></div>'+
- '<div id="pad">'+btn('pause',ic('pause'),'yellow','暂停或继续 · 空格')+btn('rate','1×','white','切换速度')+btn('cam',ic('cam')+'追踪','white','切换镜头 · C')+btn('program','改本能','purple','暂停修改规则 · B')+btn('gameMenu',ic('gear'),'black','社团菜单')+'</div>'
+ '<div id="pad">'+btn('pause',ic('pause'),'yellow','暂停或继续 · 空格')+btn('rate','1×','white','切换速度')+btn('cam',ic('cam')+'追踪','white','切换镜头 · C')+btn('program','换战术','purple','暂停并调整战术 · B')+btn('gameMenu',ic('gear'),'black','社团菜单')+'</div>'
  Impact.init();renderCity(0);updateHud();News.init();sound('choose');lastFrame=performance.now()
 }
 function formHint(stage){
@@ -73959,8 +74172,11 @@ function updateHud(){
  const stars=clamp(s.stars,0,5)
  $('#stars').textContent='★'.repeat(stars)+'☆'.repeat(5-stars)
  const cur=overlay==='brain'?pre:s
- $('#ruleNo').textContent=cur.index>=0?num2(cur.index+1):'—'
- $('#decisionText').textContent=s.hidden>0?'隐身中 · '+Math.ceil(s.hidden)+' 秒':ruleTitle(s.rules[cur.index])
+ const plan=cur===s?battlePlan:Tactics.identify(s.d,draft),r=(cur===s?s.rules:draft)[cur.index]
+ const badge=$('#ruleNo'),custom=plan==='custom'
+ badge.classList.toggle('tacticName',!custom)
+ badge.textContent=custom?(cur.index>=0?num2(cur.index+1):'—'):planTitles[plan]
+ $('#decisionText').textContent=s.hidden>0?'隐身中 · '+Math.ceil(s.hidden)+' 秒':custom?ruleTitle(r):tacticAction(r,cur.action)
  if(cur===s&&s.ram)$('#decisionText').textContent=s.stage===0?'蓄力 · 试探外墙':'蓄力 · 冲破障碍！'
  const target=cur.target
  const focus=s.bite>0?'行动中':target?enemyLabel(target)+' · '+Math.ceil(Math.hypot(target.x-s.x,target.z-s.z))+' m':'观察中'
@@ -74376,7 +74592,7 @@ document.addEventListener('keydown',e=>{
  if(overlay)return
  if(k==='escape'){if(mode==='play')gameMenu();else if(mode==='edit')home();return}
  if(mode==='home'&&k==='enter'&&e.target.tagName!=='BUTTON'){playMusic();edit()}
- else if(mode==='edit'){if(k==='b')program();if(e.ctrlKey&&k==='z'){e.preventDefault();undoEd(!e.shiftKey)}}
+ else if(mode==='edit'){if(k==='b')actions.program();if(e.ctrlKey&&k==='z'){e.preventDefault();undoEd(!e.shiftKey)}}
  else if(mode==='play'){
   const key={' ':'pause',b:'program',c:'cam',m:'bigmap',x:'rate'}[k]
   if(key){e.preventDefault();actions[key]()}

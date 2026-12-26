@@ -2951,6 +2951,132 @@ html,body{overscroll-behavior:none;-webkit-text-size-adjust:100%;text-size-adjus
  .workSpec>div:last-child{display:flex;align-items:center;gap:.68em}
  .workSpec h3{flex:none;font-size:1.2em}
 }
+
+#ui #ruleNo.tacticName{
+ display:block;width:2.62em;white-space:normal;text-align:center;line-height:1.13;padding:.24em .22em;
+ font:italic 1000 1.06em/1.12 "Microsoft YaHei","PingFang SC",sans-serif;-webkit-text-stroke:.032em
+}
+/* A field guide on the club's graph paper. One scrolling region per mode. */
+.brainMode [hidden],.brainMode:not(.isAdvanced) :is(.brainInfo,#suggest,[data-do=moreRule]){display:none!important}
+.brainPane>header{flex:none;gap:.66em;align-items:center}
+.brainPane .openRules{margin-left:auto;font-size:clamp(13px,2.6cqw,24px);padding:.48em .76em;transform:skew(-4deg)}
+.brainPane .openRules svg{width:1em;height:1em;color:var(--y)}
+.brainPane .openRules[aria-expanded=true]{--bg:var(--v)}
+#planBook{display:flex;flex-direction:column;flex:1 1 0;min-height:0;overflow-x:hidden;overflow-y:auto;
+ font-size:clamp(14px,min(3.02cqw,2.68vh),32px);padding:.42em .8em .26em .35em;
+ scrollbar-width:thin;overscroll-behavior:contain;overflow-anchor:none}
+#planBook>*{flex-shrink:0}
+.planChoices{display:grid;grid-template-columns:repeat(3,1fr);gap:.68em;margin:.2em .12em .62em .15em}
+.planPick{
+ --accent:#bda5ff;isolation:isolate;flex-direction:column;
+ background:#fff;box-shadow:.16em .19em var(--ink);border:max(2px,.14em) solid var(--ink);
+ padding:.28em .1em .35em;gap:.04em;transform:skew(-3deg);overflow:visible
+}
+.planPick:nth-child(2){--accent:#ff9486}.planPick:nth-child(3){--accent:#77e7d4}
+.planPick:before{content:'';position:absolute;z-index:-1;inset:0 0 32%;background:
+ radial-gradient(#10113228 20%,transparent 25%) 0 0/6px 6px,var(--accent);clip-path:polygon(0 0,100% 0,100% 50%,0% 82%)}
+.planPick svg{width:3.32em;height:3.32em;filter:drop-shadow(2px 2px 0 white);transform:rotate(-7deg)}
+.planPick strong{font-size:1.24em;line-height:1.32;letter-spacing:.025em;transform:skew(-4deg)}
+.planPick small{font-size:max(12px,.73em);line-height:1.43;font-weight:800}
+.planPick[aria-pressed=true]{background:var(--y);box-shadow:.20em .24em var(--v);transform:skew(-4deg) rotate(-1.6deg)}
+.planPick[aria-pressed=true]:after{content:'✓';position:absolute;right:-.24em;top:-.36em;
+ color:var(--y);background:var(--ink);font:1000 1.1em/1.45 sans-serif;width:1.45em;transform:rotate(7deg)}
+.planStrip{display:flex;align-items:center;gap:.55em;margin:.42em 0 .18em}
+.planStrip b{padding:.17em .72em .19em;transform:skew(-9deg);background:var(--ink);color:white;font-size:.9em}
+.planStrip span{flex:auto;height:3px;background:var(--ink)}
+.planStrip small{font-size:max(12px,.74em);color:#463c59}
+#planRows{flex:1;display:flex;flex-direction:column}
+.planRow{display:grid;grid-template-columns:5em 1fr;align-content:center;align-items:center;
+ flex:1 0 auto;gap:.29em .24em;padding:.48em .15em .46em;border-bottom:2px dashed #c7bed3;position:relative}
+.planRow:last-child{border:0}
+.planRow h3{display:flex;align-items:center;justify-content:center;gap:.27em;font-size:1.05em;transform:skew(-5deg);padding:.23em 0}
+.planRow h3 svg{width:1.22em;height:1.22em;color:var(--v)}
+.planRow.now h3{background:var(--y);clip-path:var(--edge)}
+.planRow p{grid-column:2;font-size:max(12px,.78em);line-height:1.36;color:#53465e}
+.planRow.dangerPlan p{color:#bd1336;font-weight:900}
+.planTools{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:.3em}
+.planTools button{font-size:.92em;min-height:2.3em;background:#e6dff3;color:#342345;line-height:1.2;
+ padding:.38em .09em;transform:skew(-5deg);border-bottom:.12em solid #baaed3}
+.planTools button[aria-pressed=true]{background:var(--v);color:white;border-color:#350f69;box-shadow:.06em .08em var(--ink)}
+.planTools button[aria-pressed=true]:before{content:"";width:.42em;height:.42em;background:var(--y);transform:rotate(45deg)}
+.dangerPlan .planTools button[aria-pressed=true]{background:#bd1336}
+.customHint{margin:.4em auto;padding:.42em .6em;background:#eee4ff;font-size:.87em;line-height:1.45}
+.ruleBrief{display:flex;align-items:center;gap:.8em;padding:.42em .35em;border-bottom:2px dashed #c7bdd5}
+.ruleBrief.now{background:var(--y)}
+.ruleBrief i{color:var(--v);font:italic 1000 1.16em/1 Impact,sans-serif}
+.brainMode .brainButtons{flex:none;justify-content:flex-start;padding-right:.15em;gap:.45em}
+.brainMode .brainButtons .yellow{margin-left:auto;min-width:38%}
+.brainMode .brainButtons button{padding-inline:.62em}
+.brainMode.isAdvanced .brainButtons .yellow{min-width:auto}
+.brainMode.isAdvanced .brainButtons button{font-size:clamp(13px,2.7cqw,26px)}
+.brainMode .readout{z-index:1}
+.brainMode .readout #senses{white-space:normal}
+#senses span{white-space:nowrap;padding:0 .23em}
+#drills{display:flex;justify-content:flex-end;gap:.19em;margin-top:.48em;font-size:max(13px,.84em)}
+#drills button{padding:.41em .66em;background:var(--w);border:2px solid var(--ink);box-shadow:2px 3px var(--ink);transform:skew(-6deg)}
+#drills button[aria-pressed=true]{background:var(--y);box-shadow:2px 3px var(--v)}
+@media(hover:hover){
+ .brainMode :is(.planTools,#drills) button:enabled:hover{scale:1.025;filter:brightness(1.05);outline:2px solid var(--ink)}
+ .brainMode .planPick:enabled:hover{scale:1.025;translate:0 -2px;filter:none}
+ .planPick:hover svg{transform:rotate(0deg) scale(1.05)}
+}
+@media(prefers-reduced-motion:no-preference){
+ #app[data-motion] .planPick svg{transition:transform .2s;animation:planStamp .24s both}
+ #app[data-motion] .planPick:nth-child(2) svg{animation-delay:45ms}
+ #app[data-motion] .planPick:nth-child(3) svg{animation-delay:90ms}
+ #app[data-motion] .planPick[aria-pressed=true]:after{animation:planStamp .19s both}
+ #app[data-motion] .planRow.now h3{animation:inkMark .21s}
+}
+@keyframes planStamp{0%{opacity:0;scale:1.5;rotate:-18deg}74%{scale:.92}100%{opacity:1;scale:1;rotate:0deg}}
+@keyframes inkMark{from{background-position:100% 0;translate:-4px;opacity:.7}to{translate:0;opacity:1}}
+@media(max-width:760px),(max-height:535px) and (max-width:1100px),(pointer:coarse) and (max-width:1024px){
+ .brainPane>header{gap:7px}
+ .brainMode .brainPane h2{font-size:clamp(19px,6cqw,29px)}
+ .brainMode .brainPane h2 i{display:none}
+ .brainPane .openRules{min-height:35px;font-size:13px;padding:6px 9px}
+ #planBook{font-size:clamp(14px,3.94cqw,20px);padding:7px 5px 2px 3px}
+ .planChoices{gap:7px;margin:2px 2px 8px}
+ .planPick{padding:3px 0 4px}
+ .planPick svg{width:3.04em;height:3.04em}
+ .planPick strong{font-size:1.07em}
+ .planPick small{font-size:clamp(11px,3cqw,14px)}
+ .planStrip{margin:6px 0 0}
+ .planRow{grid-template-columns:4.28em minmax(0,1fr);padding:7px 1px;gap:5px}
+ .planRow h3{font-size:1em}
+ .planRow p{grid-column:1/-1;padding-left:4px;font-size:clamp(12px,3.45cqw,16px)}
+ .planTools{gap:4px}
+ .planTools button{font-size:clamp(12px,3.64cqw,17px);min-height:38px;padding:6px 0}
+ .planTools button[aria-pressed=true]:before{display:none}
+ .brainMode .brainButtons{gap:6px}
+ .brainMode .brainButtons button{flex:1 1 auto;padding-inline:3px}
+ .brainMode .brainButtons .yellow{flex-grow:2}
+ .brainMode.isAdvanced .brainButtons button{font-size:13px}
+ .brainMode.isAdvanced [data-do=undoTactic]{font-size:0!important;min-width:32px}
+ .brainMode.isAdvanced [data-do=undoTactic] svg{width:18px;height:18px}
+ #drills{grid-column:1/-1;margin-top:3px;font-size:13px;gap:3px}
+ #drills button{flex:1;box-shadow:none!important;min-height:35px;transform:none;padding:4px 2px}
+ .brainMode .readout #senses{font-size:12px;white-space:normal}
+}
+@media(min-aspect-ratio:11/10) and (max-height:535px) and (max-width:1100px),
+ (min-aspect-ratio:11/10) and (pointer:coarse) and (max-width:1024px){
+ #drills{display:grid;grid-template-columns:1fr 1fr}
+ #drills button:first-child{grid-column:1/-1}
+ #drills button{min-height:38px}
+ .brainMode .brainPane h2 i{display:block}
+ #planBook{font-size:clamp(14px,3.4cqw,18px)}
+ .planPick svg{width:2em;height:2em}
+ .planPick small{display:none}
+ .planRow{padding:6px 2px}
+ .planRow p{font-size:clamp(12px,3cqw,14px)}
+}
+@container(max-width:310px){
+ .planRow h3 svg{display:none}
+ .planRow{grid-template-columns:2.7em minmax(0,1fr)}
+ .planPick small{display:none}
+ .brainMode.isAdvanced .brainButtons button{font-size:12px;padding-inline:1px}
+ .brainMode .brainPane h2 i{display:none}
+}
+
 </style>
 <link rel="icon" href="data:,"><style>
 #clubBoot{position:fixed;inset:0;z-index:9999;display:grid;place-items:center;background:radial-gradient(#fff2 16%,transparent 18%) 0 0/10px 10px,linear-gradient(120deg,#5c24b2 24%,#17102f 24% 80%,#7031ce 80%);color:var(--ink);font-size:clamp(14px,2vw,26px)}
@@ -3086,6 +3212,6 @@ async function start({art,script,files}){
   retry.focus()
  }finally{clearTimeout(stalled)}
 }
-start({"art":{"club":"./club.png?v=73537421","table":"./table.png?v=a8506ac4","skills":"./skills.png?v=be89287a","portrait":"./portrait.png?v=dd22d9b4","theme":"./theme.mp3?v=cb5f8569","battle":"./battle.mp3?v=2ffd206","duel":"./duel.mp3?v=a0bb815e","mask":"./mask.mp3?v=7bf4c66e","drive":"./drive.mp3?v=c39929df","radiant":"./radiant.mp3?v=d34f31df","opening":"./opening.mp4?v=ff5d6eca"},"script":"./game.js?v=2dd7597","files":[{"url":"./rig-1.bin?v=5d0b9014","size":3358693},{"url":"./rig-2.bin?v=6c672ae","size":1847107},{"url":"./rig-3.bin?v=deb57a69","size":1750951},{"url":"./rig-4.bin?v=e87cda8f","size":2106068},{"url":"./rig-5.bin?v=3ce842b3","size":2338474}]});
+start({"art":{"club":"./club.png?v=73537421","table":"./table.png?v=a8506ac4","skills":"./skills.png?v=be89287a","portrait":"./portrait.png?v=dd22d9b4","theme":"./theme.mp3?v=cb5f8569","battle":"./battle.mp3?v=2ffd206","duel":"./duel.mp3?v=a0bb815e","mask":"./mask.mp3?v=7bf4c66e","drive":"./drive.mp3?v=c39929df","radiant":"./radiant.mp3?v=d34f31df","opening":"./opening.mp4?v=ff5d6eca"},"script":"./game.js?v=d9d7e757","files":[{"url":"./rig-1.bin?v=5d0b9014","size":3358693},{"url":"./rig-2.bin?v=6c672ae","size":1847107},{"url":"./rig-3.bin?v=deb57a69","size":1750951},{"url":"./rig-4.bin?v=e87cda8f","size":2106068},{"url":"./rig-5.bin?v=3ce842b3","size":2338474}]});
 })();
 </script></body></html>
