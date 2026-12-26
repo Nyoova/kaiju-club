@@ -1376,7 +1376,7 @@ figure.dnaArt{background-size:100% 100%;background-repeat:no-repeat;background-p
 #news span{display:flex;align-items:center;gap:.48em;transition:opacity .16s}
 #news b{color:#171322;flex:none;padding:.12em .42em;background:#79ffd1;font-weight:1000;font-size:.88em;clip-path:var(--edge)}
 #news em{font-style:normal;overflow-wrap:anywhere;font-weight:800;-webkit-text-stroke:0}
-#news span+span b{background:var(--y)}
+#news:not(.heroLead) span+span b,#news.heroLead span:first-of-type b{background:var(--y)}
 #news:not(.reply) span+span{visibility:hidden}
 #news.reply span:first-of-type{opacity:.76}
 #app[data-motion] #news.reply span+span{animation:newsIn .19s both}
@@ -1634,6 +1634,6 @@ async function start({art,script,files}){
   retry.focus()
  }finally{clearTimeout(stalled)}
 }
-start({"art":{"club":"./club.png?v=beb72ce2","table":"./table.png?v=a8506ac4","skills":"./skills.png?v=be89287a","theme":"./theme.mp3?v=cb5f8569","battle":"./battle.mp3?v=2ffd206","duel":"./duel.mp3?v=a0bb815e","mask":"./mask.mp3?v=7bf4c66e","drive":"./drive.mp3?v=c39929df","radiant":"./radiant.mp3?v=d34f31df"},"script":"./game.js?v=7a6e9391","files":[{"url":"./rig-1.bin?v=5d0b9014","size":3358693},{"url":"./rig-2.bin?v=6c672ae","size":1847107},{"url":"./rig-3.bin?v=deb57a69","size":1750951},{"url":"./rig-4.bin?v=e87cda8f","size":2106068},{"url":"./rig-5.bin?v=3ce842b3","size":2338474}]});
+start({"art":{"club":"./club.png?v=beb72ce2","table":"./table.png?v=a8506ac4","skills":"./skills.png?v=be89287a","theme":"./theme.mp3?v=cb5f8569","battle":"./battle.mp3?v=2ffd206","duel":"./duel.mp3?v=a0bb815e","mask":"./mask.mp3?v=7bf4c66e","drive":"./drive.mp3?v=c39929df","radiant":"./radiant.mp3?v=d34f31df"},"script":"./game.js?v=5376ea21","files":[{"url":"./rig-1.bin?v=5d0b9014","size":3358693},{"url":"./rig-2.bin?v=6c672ae","size":1847107},{"url":"./rig-3.bin?v=deb57a69","size":1750951},{"url":"./rig-4.bin?v=e87cda8f","size":2106068},{"url":"./rig-5.bin?v=3ce842b3","size":2338474}]});
 })();
 </script></body></html>
